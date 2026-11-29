@@ -68,7 +68,10 @@ struct das_node_t {
 	das_nodetype nType;
 	char sURL[512];        /* where this node was loaded from */
 	char sPath[512];       /* the node's catalog path URI, may be empty */
-	bool bOwner;           /* handed out by a constructor: owns the tree below
+	int nNameAt;           /* where its name, the key its parent lists it
+	                          under, starts in sPath; -1 for a node with no
+	                          parent: a seed, or one loaded by location */
+	bool bOwner;          /* handed out by a constructor: owns the tree below
 	                          it, freed only by del_DasNode() */
 	void* pDom;            /* the parsed document, a DasJdo, current layout */
 };

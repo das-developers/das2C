@@ -16,6 +16,11 @@
 #   fftw3, openssl:  From Homebrew (brew install fftw openssl@3).  Set
 #      FFTW_DIR and OPENSSL_DIR to use copies installed elsewhere.
 #
+#   OPENSSL=source:  The OpenSSL source distribution is downloaded and built
+#      as static libraries under $(DEPS_DIR)/openssl instead, and Homebrew's
+#      is not used.  For builds that have to run without Homebrew, or on
+#      older MacOS versions than Homebrew supports, such as Python wheels.
+#
 #   expat, zlib:  From the MacOS SDK, installed with the Xcode command line
 #      tools.
 #
@@ -53,12 +58,30 @@ MAC_ARCH:=$(shell uname -m)
 LOC_CDF_DIST:=cdf39_1-dist
 LOC_CDF_URL:=https://spdf.gsfc.nasa.gov/pub/software/cdf/dist/cdf39_1/linux/$(LOC_CDF_DIST)-cdf.tar.gz
 
+# OPENSSL=source only.  3.5 is OpenSSL's long term support series, fixed
+# until 2030-04-08.  The checksum is the one published with the release on
+# GitHub and on openssl.org.  The commented URL is a copy of the same file,
+# for if the upstream one goes away.
+LOC_OPENSSL_DIST:=openssl-3.5.9
+LOC_OPENSSL_URL:=https://github.com/openssl/openssl/releases/download/$(LOC_OPENSSL_DIST)/$(LOC_OPENSSL_DIST).tar.gz
+#LOC_OPENSSL_URL:=https://space.physics.uiowa.edu/spdr/packages/source/$(LOC_OPENSSL_DIST).tar.gz
+LOC_OPENSSL_SHA256:=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+
 ifeq ($(MAC_ARCH),arm64)
 LOC_CSPICE_URL:=https://naif.jpl.nasa.gov/pub/naif/toolkit/C/MacM1_OSX_clang_64bit/packages/cspice.tar.Z
 LOC_CDF_ENV:=arm64
+LOC_OPENSSL_TARG:=darwin64-arm64
 else
 LOC_CSPICE_URL:=https://naif.jpl.nasa.gov/pub/naif/toolkit/C/MacIntel_OSX_AppleC_64bit/packages/cspice.tar.Z
 LOC_CDF_ENV:=x86_64
+LOC_OPENSSL_TARG:=darwin64-x86_64
+endif
+
+# Absolute, OpenSSL's Configure requires it.  The libraries are given to the
+# linker by path so that no other libssl on the search path can stand in.
+ifeq ($(OPENSSL),source)
+LOC_OPENSSL_INST:=$(CURDIR)/$(DEPS_DIR)/openssl
+LOC_OPENSSL_LIB:=$(LOC_OPENSSL_INST)/lib/libssl.a
 endif
 
 ifeq ($(BLD_CDF),1)
@@ -148,7 +171,16 @@ CC=clang
 
 BREW_PREFIX:=$(shell brew --prefix 2>/dev/null)
 FFTW_DIR?=$(BREW_PREFIX)/opt/fftw
+
+# override, since an OPENSSL_DIR given on the command line would otherwise
+# send the compiler and linker somewhere other than the one built here
+ifeq ($(OPENSSL),source)
+override OPENSSL_DIR:=$(LOC_OPENSSL_INST)
+SSL_LNK:=$(LOC_OPENSSL_INST)/lib/libssl.a $(LOC_OPENSSL_INST)/lib/libcrypto.a
+else
 OPENSSL_DIR?=$(BREW_PREFIX)/opt/openssl@3
+SSL_LNK:=-L$(OPENSSL_DIR)/lib -lssl -lcrypto
+endif
 
 # With DFT=no Homebrew's fftw is not looked for and may be absent
 FFTW_INCDIR:=
@@ -160,8 +192,10 @@ endif
 FFTW_INCDIR:=-I$(FFTW_DIR)/include
 FFTW_LIBDIR:=-L$(FFTW_DIR)/lib
 endif
+ifneq ($(OPENSSL),source)
 ifeq ($(wildcard $(OPENSSL_DIR)/include/openssl/ssl.h),)
 $(warning openssl not found under $(OPENSSL_DIR), run: brew install openssl@3, or set OPENSSL_DIR)
+endif
 endif
 
 CFLAGS= $(WARNINGS) $(OPTFLAGS) $(DEFINES) -fPIC -std=c99 -I. \
@@ -169,8 +203,7 @@ CFLAGS= $(WARNINGS) $(OPTFLAGS) $(DEFINES) -fPIC -std=c99 -I. \
 
 CTESTFLAGS=$(CFLAGS)
 
-LFLAGS= $(FFTW_LIBDIR) -L$(OPENSSL_DIR)/lib $(FFTW_LNK) -lexpat -lssl -lcrypto \
- -lz -lm -lpthread
+LFLAGS= $(FFTW_LIBDIR) $(FFTW_LNK) -lexpat $(SSL_LNK) -lz -lm -lpthread
 
 else
 
@@ -348,6 +381,9 @@ endif
 ifeq ($(CDF),yes)
 _DEPS+=$(CDF_SO_REDIST)
 endif
+ifeq ($(OPENSSL),source)
+_DEPS+=$(LOC_OPENSSL_LIB)
+endif
 
 build_dep:$(_DEPS)
 
@@ -385,6 +421,37 @@ $(CDF_LIB): $(DEPS_DIR)/$(LOC_CDF_DIST)
 $(DEPS_DIR)/$(LOC_CDF_DIST): | $(DEPS_DIR)
 	curl -f -L $(LOC_CDF_URL) > $(DEPS_DIR)/$(LOC_CDF_DIST)-cdf.tar.gz
 	cd $(DEPS_DIR) && tar -xf $(LOC_CDF_DIST)-cdf.tar.gz
+
+# OPENSSL=source.  Static libraries only (no-shared) with the providers
+# compiled into libcrypto (no-module), so nothing has to be found at run
+# time.  The openssl program, tests and man pages aren't needed here.
+#
+# --openssldir is where OpenSSL looks for openssl.cnf when it starts.  Its
+# default, under --prefix, would put this build directory's path into every
+# program; /usr/local/ssl is OpenSSL's own default without a prefix.  das2C
+# doesn't verify server certificates, so no CA files are needed there.
+#
+# MACOSX_DEPLOYMENT_TARGET reaches clang here from the environment too.  Run
+# make distclean after changing it, these libraries aren't rebuilt for it.
+# DESTDIR is cleared so a staged install can't move them out of the link.
+# The license text goes beside them for packagers, as LICENSES/openssl.txt
+# in das2C's Windows packages.
+ifeq ($(OPENSSL),source)
+$(LOC_OPENSSL_LIB): | $(DEPS_DIR)/$(LOC_OPENSSL_DIST)
+	cd $(DEPS_DIR)/$(LOC_OPENSSL_DIST) && ./Configure $(LOC_OPENSSL_TARG) \
+	 no-shared no-module no-apps no-tests no-docs \
+	 --prefix=$(LOC_OPENSSL_INST) --libdir=lib --openssldir=/usr/local/ssl
+	cd $(DEPS_DIR)/$(LOC_OPENSSL_DIST) && $(MAKE) build_libs
+	cd $(DEPS_DIR)/$(LOC_OPENSSL_DIST) && $(MAKE) DESTDIR= install_dev
+	cp $(DEPS_DIR)/$(LOC_OPENSSL_DIST)/LICENSE.txt $(LOC_OPENSSL_INST)/LICENSE.txt
+
+# Checked before unpacking, and kept under a .part name until it passes
+$(DEPS_DIR)/$(LOC_OPENSSL_DIST): | $(DEPS_DIR)
+	curl -f -L $(LOC_OPENSSL_URL) > $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz.part
+	echo "$(LOC_OPENSSL_SHA256)  $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz.part" | shasum -a 256 -c
+	mv $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz.part $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz
+	cd $(DEPS_DIR) && tar -xzf $(LOC_OPENSSL_DIST).tar.gz
+endif
 
 # Run tests
 
