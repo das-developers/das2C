@@ -8,6 +8,9 @@
 # release.yml calls this workflow on version tags and publishes the two
 # artifacts as release zips, so what a CI run uploads is what a release ships.
 #
+# This is also the one workflow that reads the live das catalog, see the
+# Network test step.
+#
 # vcpkg packages and the CSPICE and CDF downloads are cached between runs, so
 # only the first run, or one after vcpkg.json changes, builds openssl and
 # friends from source.
@@ -74,6 +77,15 @@ jobs:
           ctest --preset dll || exit /b 1
           cmake --install build.cmake\dll --prefix dist\das2C || exit /b 1
           cmake --install build.cmake\dll --prefix dist-pdb\das2C --component Debug || exit /b 1
+
+      # TestCatalog walks the das catalog at das2.org, as 'make test_net'
+      # does.  Reading live catalogs is a core feature and nothing offline
+      # covers it, so a failure here fails the run, releases included.  It
+      # isn't registered with ctest, which stays offline, and runs in this
+      # workflow only, since one network run per push is enough.
+      - name: Network test
+        shell: cmd
+        run: build.cmake\dll\TestCatalog.exe
 
       # das2C's license, the third party notice, the licenses of the code
       # vendored into libdas3, and the license of each vcpkg package linked

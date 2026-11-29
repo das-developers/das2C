@@ -45,26 +45,38 @@
 */
 
 /* bWantUri: a node found by catalog path has a URI, one loaded by
-   location is a root of its own and has none */
+   location is a root of its own and has none.  Every current catalog node
+   carries a label.  sWantName is the key the node's parent lists it under,
+   NULL for a node with no parent, and has to end its URI. */
 int info_or_exit(
 	const char* sSrc, const DasNode* pNode, const char* sWhich, bool bWantUri,
-	int nTest
+	const char* sWantName, int nTest
 ){
 
 	printf("TEST %d: ", nTest);
-	const char* sName = pNode ? DasNode_name(pNode) : NULL ;
-	const char* sUri  = pNode ? DasNode_pathUri(pNode) : NULL;
-	const char* sUrl  = pNode ? DasNode_srcUrl(pNode) : NULL;
+	const char* sLabel = pNode ? DasNode_label(pNode) : NULL ;
+	const char* sName  = pNode ? DasNode_name(pNode) : NULL ;
+	const char* sUri   = pNode ? DasNode_pathUri(pNode) : NULL;
+	const char* sUrl   = pNode ? DasNode_srcUrl(pNode) : NULL;
 
-	if(pNode == NULL || sName == NULL || sUrl == NULL || (bWantUri != (sUri != NULL))){
+	bool bNameOk = (sWantName == NULL) ? (sName == NULL) :
+		((sName != NULL) && (strcmp(sName, sWantName) == 0) && (sUri != NULL) &&
+		 (strlen(sUri) >= strlen(sName)) &&
+		 (strcmp(sUri + strlen(sUri) - strlen(sName), sName) == 0));
+
+	if(pNode == NULL || sLabel == NULL || sUrl == NULL || (bWantUri != (sUri != NULL)) ||
+	   !bNameOk){
 		printf("Load %s from %s    [FAILED]\n", sSrc, sWhich);
 		if(pNode != NULL)
-			printf("   name %s, URI %s, URL %s\n", sName ? sName : "(NULL)",
+			printf("   label %s, name %s (want %s), URI %s, URL %s\n",
+			       sLabel ? sLabel : "(NULL)", sName ? sName : "(NULL)",
+			       sWantName ? sWantName : "(NULL)",
 			       sUri ? sUri : "(NULL)", sUrl ? sUrl : "(NULL)");
 		exit(nTest + 1);
 	}
 
-	printf("Loaded Node %s (%s) from %s   [OKAY]\n", sName, sUri ? sUri : "no URI", sUrl);
+	printf("Loaded Node %s, named %s (%s) from %s   [OKAY]\n", sLabel,
+	       sName ? sName : "(none)", sUri ? sUri : "no URI", sUrl);
 	return 1;
 }
 
@@ -95,15 +107,15 @@ int main(int argc, char** argv) {
 	 * every node it loads; del_DasCat() at the end frees them all.
 	 */
 	DasNode* pCasEphem = DasCat_resolve(pCat, sUrl, NULL);
-	nTest += info_or_exit(sUrl, pCasEphem, "Cassini Saturn Ephemeris", false, nTest);
+	nTest += info_or_exit(sUrl, pCasEphem, "Cassini Saturn Ephemeris", false, NULL, nTest);
 
 	sUrl = "https://das2.org/catalog/das/site/uiowa/juno/wav.json";
 	DasNode* pWavCat = DasCat_resolve(pCat, sUrl, NULL);
-	nTest += info_or_exit(sUrl, pWavCat, "Juno Waves Catalog", false, nTest);
+	nTest += info_or_exit(sUrl, pWavCat, "Juno Waves Catalog", false, NULL, nTest);
 
 	/* Children of a root are named from it, so this one is just "survey" */
 	const DasNode* pSurvey = DasCat_subNode(pCat, pWavCat, "survey", NULL);
-	nTest += info_or_exit(sUrl, pSurvey, "Juno Waves Survey Data Source", true, nTest);
+	nTest += info_or_exit(sUrl, pSurvey, "Juno Waves Survey Data Source", true, "survey", nTest);
 	if(strcmp(DasNode_pathUri(pSurvey), "survey") != 0){
 		printf("TEST %d: child of a root is named from it, got %s   [FAILED]\n", nTest,
 		       DasNode_pathUri(pSurvey));
@@ -119,9 +131,9 @@ int main(int argc, char** argv) {
 	
 	/* The root of the das catalog */
 	DasNode* pRoot = DasCat_seed(pCat, NULL);
-	/* Can't call info or exit because the root has no URI */
-	if(pRoot == NULL){
-		printf("TEST %d: Find and load root node   [FAILED]\n", nTest);
+	/* Can't call info or exit because the root has no URI, or name */
+	if((pRoot == NULL) || (DasNode_name(pRoot) != NULL)){
+		printf("TEST %d: Find and load root node, no name   [FAILED]\n", nTest);
 		return nTest;
 	}
 	else{
@@ -132,37 +144,37 @@ int main(int argc, char** argv) {
 	/* Extra cassini check */
 	sUri = "tag:das2.org,2012:site:/uiowa/cassini/rpws/survey";
 	const DasNode* pCasSur = DasCat_subNode(pCat, pRoot, sUri, NULL);
-	nTest += info_or_exit(sUri, pCasSur, "Cassini/survey", true, nTest);
+	nTest += info_or_exit(sUri, pCasSur, "Cassini/survey", true, "survey", nTest);
 
 		
 	/*das root */
 	sUri = "tag:das2.org,2012:";
 	const DasNode* pDas2 = DasCat_subNode(pCat, pRoot, sUri, NULL);
-	nTest += info_or_exit(sUri, pDas2, "Root", true, nTest);
+	nTest += info_or_exit(sUri, pDas2, "Root", true, sUri, nTest);
 	
 	/* spase root */
 	sUri = "tag:spase-group.org,2018:spase://";
 	const DasNode* pSpase = DasCat_subNode(pCat, pRoot, sUri, NULL);
-	nTest += info_or_exit(sUri, pSpase, "Root", true, nTest);
+	nTest += info_or_exit(sUri, pSpase, "Root", true, sUri, nTest);
 	
 	/* cdaweb root */
 	sUri = "tag:cdaweb.sci.gsfc.nasa.gov,2018:";
 	const DasNode* pCdaWeb = DasCat_subNode(pCat, pRoot, sUri, NULL);
-	nTest += info_or_exit(sUri, pCdaWeb, "Root", true, nTest);
+	nTest += info_or_exit(sUri, pCdaWeb, "Root", true, sUri, nTest);
 	
 	/* Deep dig from existing root */
 	sUri = "tag:das2.org,2012:site:/uiowa/juno/wav/uncalibrated/hrs";
 	const DasNode* pWavUcalHrs = DasCat_subNode(pCat, pRoot, sUri, NULL);
-	nTest += info_or_exit(sUri, pWavUcalHrs, "Juno Waves Uncalibrated HFWBR", true, nTest);
+	nTest += info_or_exit(sUri, pWavUcalHrs, "Juno Waves Uncalibrated HFWBR", true, "hrs", nTest);
 	
 	/* A deep path through the session: the levels walked above stay loaded */
 	sUri = "tag:das2.org,2012:site:/uiowa/juno/wav/survey/das2";
 	DasNode* pSurvey2 = DasCat_resolve(pCat, sUri, NULL);
-	nTest += info_or_exit(sUri, pSurvey2, "Waves Survey Deep Read", true, nTest);
+	nTest += info_or_exit(sUri, pSurvey2, "Waves Survey Deep Read", true, "das2", nTest);
 	
 	/* Get a Query definition */
 	printf("TEST %d: Getting partial query interface ", nTest);
-	const DasJdo* pQuery = DasNode_jdo(pSurvey2, "protocol/http_params/start_time");
+	const DasJdo* pQuery = DasNode_jdo(pSurvey2, "protocol/httpParams/start_time");
 	if(pQuery == NULL){ 
 		printf("   [FAILED]\n");
 		return nTest;

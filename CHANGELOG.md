@@ -8,6 +8,32 @@ if desired.
 Newest release first.
 
 
+## 3.0.8 - unreleased
+
+### API
+
+- `DasNode_name()` returns the name the node was reached by, NULL for a 
+  seed node.
+
+### Utilities
+
+- das_fetch: the help for `-u, --update` says what it does.
+
+### Build and test
+
+- `test/das_cache_test.sh` (`make test_more`) passes again.
+
+- TestCatalog (`make test_net`) passes against das2.org again.
+
+- The Windows CI workflow runs TestCatalog against das2.org so a faulty change
+  to the live catalog breaks on purpose
+
+- MacOS: `OPENSSL=source` downloads OpenSSL 3.5.9 source and links it
+  statically, in place of Homebrew's.  With `MACOSX_DEPLOYMENT_TARGET` set,
+  the programs then run on MacOS versions older than the build machine's, 
+  back to 11.0. Homebrew's OpenSSL stays the default.
+
+
 ## 3.0.7 - 2026-11-24
 
 ### Behavior

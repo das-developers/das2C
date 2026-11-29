@@ -82,10 +82,10 @@ sOut=$($FETCH url $U 0 2>/dev/null)
 check "second run resolves from the cache"  [ "$sOut" == "$EXPECT" ]
 check "second run made no request"          [ "$(wc -l < "$LOG")" -eq 1 ]
 
-# 3. -f forces a check: conditional GET, 304, body not resent, copy renewed
+# 3. -u forces a check: conditional GET, 304, body not resent, copy renewed
 sleep 1.1
 nBefore=$(mtime "$BODY")
-sOut=$($FETCH -f url $U 0 2>/dev/null)
+sOut=$($FETCH -u url $U 0 2>/dev/null)
 check "forced check still resolves"         [ "$sOut" == "$EXPECT" ]
 check "forced check made one request"       [ "$(wc -l < "$LOG")" -eq 2 ]
 sETag=$(sed -n 's/^ETag: //p' "$BODY.hdr")
@@ -96,7 +96,7 @@ check "the copy's age was renewed"          [ "$(mtime "$BODY")" -gt "$nBefore" 
 # 4. The node changes on the server: the next check downloads it again
 sleep 1.1
 touch "$SRV/geomag_flex_0.7.json"
-sOut=$($FETCH -f url $U 0 2>/dev/null)
+sOut=$($FETCH -u url $U 0 2>/dev/null)
 check "changed node still resolves"         [ "$sOut" == "$EXPECT" ]
 check "changed node came back as a 200"     grep -q "^GET .* 200 inm=$sETag" <(tail -1 "$LOG")
 sNewETag=$(sed -n 's/^ETag: //p' "$BODY.hdr")
@@ -104,8 +104,8 @@ check "new validators replaced the old"     [ -n "$sNewETag" ] && [ "$sNewETag" 
 
 # 5. Server gone: a forced check fails over to the cached copy with a warning
 stop_server
-sErr=$($FETCH -f url $U 0 2>&1 >/dev/null); nRet=$?
-sOut=$($FETCH -f url $U 0 2>/dev/null)
+sErr=$($FETCH -u url $U 0 2>&1 >/dev/null); nRet=$?
+sOut=$($FETCH -u url $U 0 2>/dev/null)
 check "unreachable server, cached copy used"  [ "$sOut" == "$EXPECT" ]
 check "and the run succeeds"                  [ $nRet -eq 0 ]
 check "with a warning that says so"           grep -q "cached copy" <<< "$sErr"
@@ -119,7 +119,7 @@ check "plain server resolves"                 [ "$sOut" == "$EXPECT" ]
 BODY=$(ls "$CACHE"/*.json 2>/dev/null | head -1)
 check "plain server copy cached"              [ -n "$BODY" ]
 check "but no validators to save"             [ ! -e "$BODY.hdr" ]
-sOut=$($FETCH -f url $U 0 2>/dev/null)
+sOut=$($FETCH -u url $U 0 2>/dev/null)
 check "forced check is unconditional"         grep -q "200 inm=- ims=-" <(tail -1 "$LOG")
 check "two full fetches in all"               [ "$(grep -c " 200 " "$LOG")" -eq 2 ]
 stop_server
@@ -132,7 +132,7 @@ $FETCH url $U 0 > /dev/null 2>&1
 BODY=$(ls "$CACHE"/*.json 2>/dev/null | head -1)
 check "a copy kept before the server said no-store"  [ -n "$BODY" ] && [ -e "$BODY.hdr" ]
 touch "$SRV/NO_STORE"   # same server and port, so the same cache file
-sOut=$($FETCH -f url $U 0 2>/dev/null)
+sOut=$($FETCH -u url $U 0 2>/dev/null)
 check "no-store node still resolves"          [ "$sOut" == "$EXPECT" ]
 check "the old copy was removed"              [ ! -e "$BODY" ]
 check "and its validators with it"            [ ! -e "$BODY.hdr" ]

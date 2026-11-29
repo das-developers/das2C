@@ -154,7 +154,7 @@ static const char* _DasNode_rootStr(const DasNode* pThis, const char* sStr)
 
 
 const char* DasNode_name(const DasNode* pThis){
-	return _DasNode_rootStr(pThis, DASNODE_FRAG_NAME);
+	return (pThis->nNameAt < 0) ? NULL : pThis->sPath + pThis->nNameAt;
 }
 
 const char* DasNode_label(const DasNode* pThis){
@@ -360,6 +360,7 @@ DasNode* _dasnode_fromJson(
 	strncpy(pBase->sURL, sUrl, 511);
 	pBase->pDom = pRoot;
 	if(sPathUri != NULL) strncpy(pBase->sPath, sPathUri, 511);
+	pBase->nNameAt = -1;   /* a catalog walk names the nodes it loads */
 
 	return pBase;
 }
@@ -558,6 +559,21 @@ struct das_nodewalk_t {
 	const char* sNearRest;
 	size_t uDeepest;
 };
+
+/* A walked node's name is the end of its path URI, which the walk builds
+ * as the parent's path URI, its separator and the name, or the name alone
+ * under a root, see _DasNodeWalk_advance().  So the name is kept as where
+ * it starts in sPath, and the rest of sPath is the parent's. */
+static void _DasNode_setName(DasNode* pNode, const char* sName)
+{
+	size_t uPath = strlen(pNode->sPath);
+	size_t uName = strlen(sName);
+	if((uName > 0) && (uPath >= uName) && (strcmp(pNode->sPath + uPath - uName, sName) == 0))
+		pNode->nNameAt = (int)(uPath - uName);
+	else
+		daslog_warnf("Path URI %s doesn't end in the node's name %s, likely too long",
+		             pNode->sPath, sName);
+}
 
 static void _DasNode_attach(DasNode* pParent, DasNode* pChild, const char* sName)
 {
@@ -919,6 +935,7 @@ das_errcode DasNodeWalk_feed(
 	}
 	pF->iUrl += uIdx;   /* the one in hand; a back out moves past it */
 	pF->pNode = pNode;
+	if(pF->pParent != NULL) _DasNode_setName(pNode, pF->sChild);
 
 	const char* sRem = (pF->pParent == NULL) ? pF->sRest : pF->sRest + strlen(pF->sChild);
 	if(sRem[0] == '\0'){ _DasNodeWalk_finish(pThis, pNode); return DAS_OKAY; }

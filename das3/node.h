@@ -212,11 +212,22 @@ DAS_API const char* DasNode_srcUrl(const DasNode* pThis);
  */
 DAS_API das_nodetype DasNode_type(const DasNode* pThis);
 
-/** Get the node name, the catalog's "name" field
- * 
- * @param pThis the catalog node 
- * @return A short string suitable for labeling this node in a GUI, or NULL
- *         
+/** Get the name the node was reached by, the key its parent lists it under
+ *
+ * A node's name comes from its parent, not from its own document: it is
+ * the key of the parent's dictionary entry the catalog walk followed, see
+ * DasNode_subNameAt().  One document reached by two names is two nodes,
+ * so each node has one name.  The name is the end of DasNode_pathUri();
+ * everything before it is the parent's path URI and separator.
+ *
+ * Nodes with no parent have no name: a seed, the catalog root, and nodes
+ * loaded by location (a URL or file) rather than by catalog path.
+ *
+ * For text to show a person use DasNode_label().
+ *
+ * @param pThis the catalog node
+ * @return the name, or NULL for a node with no parent.  It points into
+ *         the node and lives as long as the node does.
  * @memberof DasNode
  */
 DAS_API const char* DasNode_name(const DasNode* pThis);
