@@ -8,7 +8,7 @@ if desired.
 Newest release first.
 
 
-## 3.0.8 - unreleased
+## 3.0.8 - 2026-11-29
 
 ### API
 
