@@ -44,6 +44,7 @@
 #include <das3/form.h>
 #include <das3/form_lin.h>
 #include <das3/form_pos.h>   /* alone on purpose: must pull in form_vec.h */
+#include <das3/form_rot.h>
 #include <das3/form_p.h>    /* tests link the static archive; vtable slots probed directly */
 
 /* A failing CHECK records the miss and lets the case keep going, so one run
@@ -293,6 +294,15 @@ static int test_form_rotation(void)
 		"kind","rotation", "from","A", "to","B", "system","euler", NULL
 	};
 	CHECK(new_DasForm_pairs(aEuler) == NULL);
+
+	/* Each layout has its prose, asked for by the code DasFormRot_sysId()
+	   gives, and each states its canonical element order */
+	const char* sMatInfo  = dasrotsys_info(DASFORMROT_MATRIX);
+	const char* sQuatInfo = dasrotsys_info(DASFORMROT_QUAT);
+	MUST((sMatInfo != NULL)&&(sQuatInfo != NULL));
+	CHECK(strstr(sMatInfo, "(xx,xy,xz,") != NULL);
+	CHECK(strstr(sQuatInfo, "(w,x,y,z)") != NULL);
+	CHECK(dasrotsys_info(0) == NULL);
 
 	return nErrs;
 }

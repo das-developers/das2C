@@ -160,24 +160,29 @@ const char* dasvecsys_info(uint8_t uSys)
 	case DASVECSYS_CART:
 	return "A standard orthogonal coordinate system. The full component set "
 	       "is (x,y,z). Missing components are assumed to be 0.";
+
 	case DASVECSYS_CYL:
 	return "An ISO 31-11 standard cylindrical system. The full component set "
 	       "is (ρ,φ,z) where ρ is distance to the z-axis, φ is eastward "
 	       "angle.  Z is assumed to be 0 if missing, ρ assumed to be 1, in "
 	       "the variable's units, if missing.";
+
 	case DASVECSYS_SPH:
 	return "An ISO 31-11 standard spherical system. The full component set "
 	       "is (r,θ,φ) where r is the radial direction, θ is the colatitude "
 	       "(which is 0° at the north pole) and φ is the eastward angle. "
 	       "Both θ, φ are assumed to be 0° if missing and r is assumed to "
-	       "be 1, in the variable's units, if missing.";
+	       "be 1, in the variable's non-angle units, if missing. If the variable"
+	       "only has angle units the assumed radius is dimensionless";
+
 	case DASVECSYS_CENTRIC:
 	return "A spherical system measured from the body center, with no "
 	       "reference surface.  The full component set is (r, λ, φ) where "
 	       "'r' is the radial direction, 'λ' is the eastward longitude and "
 	       "'φ' is the latitude, positive towards the pole.  Both 'λ' and 'φ' "
 	       "are assumed to be 0° if missing and 'r' is assumed to be 1, in the "
-	       "variable's units, if not specified.";
+	       "variable's non-angle units, if not specified.  If the variable"
+	       "only has angle units the assumed radius is dimensionless";
 
 	case DASVECSYS_DETIC:
 	return "An ellipsoidal coordinate system defined with respect to a "

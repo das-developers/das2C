@@ -8,6 +8,18 @@ if desired.
 Newest release first.
 
 
+## Unreleased
+
+### Fixes
+
+- An array read from a header `<values>` table has its type's default fill,
+  not zero.
+
+### API
+
+- `dasrotsys_info()` describes the matrix and quaternion rotation layouts.
+
+
 ## 3.0.8 - 2026-11-29
 
 ### API

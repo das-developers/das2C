@@ -179,6 +179,31 @@ int DasFormRot_sysId(const DasForm* pThis)
 	return 0;
 }
 
+/* Keyed by the public element counts, the only rotation codes a client holds.
+   The text states the canonical order, so it describes values a reader has
+   put in that order and not what a sysorder= stream has on the wire. */
+const char* dasrotsys_info(int nSysId)
+{
+	switch(nSysId){
+	case DASFORMROT_MATRIX:
+	return "A 3 by 3 rotation matrix. The full element set is "
+	       "(xx,xy,xz,yx,yy,yz,zx,zy,zz), row by row, where the first letter "
+	       "is an axis of the 'to' frame and the second an axis of the 'from' "
+	       "frame. Multiplying the matrix into a column of cartesian "
+	       "components in the 'from' frame gives the components in the 'to' "
+	       "frame, and the transpose is the inverse rotation. The elements "
+	       "are dimensionless and none may be missing.";
+	case DASFORMROT_QUAT:
+	return "A unit quaternion. The full element set is (w,x,y,z), the scalar "
+	       "first as in SPICE. With v the cartesian components of a vector "
+	       "in the 'from' frame, taken as a quaternion of scalar 0, its "
+	       "components in the 'to' frame are q v q*, and the conjugate q* is "
+	       "the inverse rotation. The elements are dimensionless and none "
+	       "may be missing.";
+	}
+	return NULL;
+}
+
 /* Bindings compare by HANDLE, so the math never needs a name.  A name is
    wanted only to serialize or to explain a refusal, and the table arrives as
    an argument from whoever is doing that. */

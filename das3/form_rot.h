@@ -72,6 +72,14 @@ DAS_API extern const DasFormVTable DasFormRot_vtable;
  * @memberof DasForm */
 DAS_API int DasFormRot_sysId(const DasForm* pThis);
 
+/** One paragraph of prose about a rotation layout, for a "notes" property:
+ * its elements in canonical order and how it is applied to a vector.
+ *
+ * @param nSysId DASFORMROT_MATRIX or DASFORMROT_QUAT, as DasFormRot_sysId()
+ *        returns them
+ * @returns constant text, or NULL if the layout is not recognized. */
+DAS_API const char* dasrotsys_info(int nSysId);
+
 
 /** Build a rotation formalism from two named frames.
  *
