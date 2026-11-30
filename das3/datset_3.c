@@ -1185,13 +1185,18 @@ static das_errcode _serial_makeVarAry(context_t* pCtx, bool bHandleFill)
 
 	uint8_t aFill[DASDATUM_BUF_SZ] = {0};
 
-	if(bHandleFill){
-		bool bTextFill = (pCtx->varFam == VS_STRING);
-		bool bBoolFill = (pCtx->valSemantic == DASSEM_BOOL);
-		int nRet = _serial_initfill(aFill, DASDATUM_BUF_SZ, vt, pCtx->sPktFillVal, bTextFill, bBoolFill);
-		if(nRet != DAS_OKAY)
-			return nRet;
-	}
+	/* A <values> table has no fill attribute, so its array takes the default
+	   fill of its type.  Zero bytes will not do: readers compare values to
+	   DasAry_fill(), and 0 is a legitimate value, a look direction of
+	   0 degrees for one. */
+	bool bTextFill = (pCtx->varFam == VS_STRING);
+	bool bBoolFill = (pCtx->valSemantic == DASSEM_BOOL);
+	int nFillRet = _serial_initfill(
+		aFill, DASDATUM_BUF_SZ, vt, bHandleFill ? pCtx->sPktFillVal : NULL,
+		bTextFill, bBoolFill
+	);
+	if(nFillRet != DAS_OKAY)
+		return nFillRet;
 
 	pCtx->pCurAry = new_DasAry(
 		sAryId, vt, 0, aFill, nAryRank, aShape, pCtx->varUnits

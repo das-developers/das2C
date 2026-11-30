@@ -306,6 +306,45 @@ int main(int argc, char** argv)
 		nTest, aRows[0], aRows[1], aRows[2]);
 	del_DasDesc((DasDesc*)pSd); pSd = NULL;
 
+	/* ------------------------------------------------------------------ */
+	/* Test 3: fill of a header <values> array (ex20).  The anode look
+	   directions are sent in the header and one of them is 0 degrees.  The
+	   array's fill is the default for its type, so a reader that maps fill
+	   to NaN keeps that anode. */
+	++nTest; ++nErr;
+	pDs = load_ds("examples/ex20_tracers_aci.d3t", 31, &pSd, nErr);
+	if(pDs == NULL) return nErr;
+
+	DasAry* pAnode = DasDs_ary(pDs, "center_anode");
+	if(pAnode == NULL)
+		return daserrf(nErr, "Test %d: ex20 has no array center_anode", nTest);
+	if(DasAry_vt(pAnode) != DASVT_DOUBLE)
+		return daserrf(nErr, "Test %d: ex20 anode is %s, expected double", nTest,
+			DasAry_vtName(pAnode));
+
+	double rAnodeFill = *((const double*)DasAry_fill(pAnode));
+	if(rAnodeFill != DASVAL_FILL)
+		return daserrf(nErr, "Test %d: ex20 anode fill is %g, expected %g", nTest,
+			rAnodeFill, DASVAL_FILL);
+
+	ptrdiff_t nAnodes = 0;
+	const double* pAnodes = (const double*)DasAry_valsIn(
+		pAnode, DASVT_DOUBLE, 0, NULL, &nAnodes
+	);
+	if((pAnodes == NULL)||(nAnodes != 16))
+		return daserrf(nErr, "Test %d: ex20 has %td anodes, expected 16", nTest,
+			nAnodes);
+	if((pAnodes[3] != -22.5)||(pAnodes[4] != 0.0)||(pAnodes[5] != 22.5))
+		return daserrf(nErr, "Test %d: ex20 anodes 3 to 5 are %g, %g, %g", nTest,
+			pAnodes[3], pAnodes[4], pAnodes[5]);
+	for(ptrdiff_t i = 0; i < nAnodes; ++i)
+		if(pAnodes[i] == rAnodeFill)
+			return daserrf(nErr, "Test %d: ex20 anode %td reads as fill", nTest, i);
+
+	daslog_infof("Test %d success. A header <values> array has its type's fill.",
+		nTest);
+	del_DasDesc((DasDesc*)pSd); pSd = NULL;
+
 	daslog_info("All dataset shape/length tests passed.");
 	return 0;
 }
