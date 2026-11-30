@@ -130,18 +130,23 @@ const char* DASUNITS_EV = "eV";   /* Welcome to particle work! */
 
 const char* DASUNITS_DIMENSIONLESS = "";
 
-/* Definitions for ad-hoc conversions, compare is case insensitive */
-#define NUM_ADHOC 8
+/* Definitions for ad-hoc conversions, compare is case insensitive.  The
+   spelled out degree is here as a name for "deg", factor 1: it is not an SI
+   unit, so the SI name table does not have it, and streams do write it. */
+#define NUM_ADHOC 10
 static const char* g_sAdHocFrom[] = {
-	"days", "day", "hours", "hour", "hr", "minutes", "minute", "min"
+	"days", "day", "hours", "hour", "hr", "minutes", "minute", "min",
+	"degrees", "degree"
 };
 
 static const char* g_sAdHocTo[] = {
-	"s", "s", "s", "s", "s", "s", "s", "s"
+	"s", "s", "s", "s", "s", "s", "s", "s",
+	"deg", "deg"
 };
 
 static double g_rAdHocFactor[NUM_ADHOC] = {
-	3600*24, 3600*24, 3600, 3600, 3600, 60, 60, 60
+	3600*24, 3600*24, 3600, 3600, 3600, 60, 60, 60,
+	1, 1
 };
 
 /* Definitions for SI conversions */
@@ -234,7 +239,8 @@ bool das_units_init(const char* sProgName)
 	g_lUnits[22] = DASUNITS_KM;
 	g_lUnits[23] = DASUNITS_EV;
 	g_lUnits[24] = DASUNITS_DIMENSIONLESS;
-	g_lUnits[25] = NULL;
+	g_lUnits[25] = DASUNITS_DEGREES;
+	g_lUnits[26] = NULL;
 		
 	return true;
 }
@@ -1675,6 +1681,20 @@ bool DasUnits_canConvert(DasUnits from, DasUnits to )
 	}
 	
 	return true;
+}
+
+/* Degrees and radians do not convert to each other here, so each is asked
+   about in turn.  The SI name table compares case, so "Radians" does not
+   reduce to "rad" and the bare word is looked for by name as well.  It
+   must be the whole string: "Radians s**-1" is not an angle. */
+bool DasUnits_isAngle(DasUnits units)
+{
+	if(units == NULL) return false;
+	if(DasUnits_canConvert(units, DASUNITS_DEGREES)) return true;
+	if(DasUnits_canConvert(units, "rad")) return true;
+
+	if(strncasecmp(units, "radian", 6) != 0) return false;
+	return (units[6] == '\0') || ((strncasecmp(units + 6, "s", 1) == 0) && (units[7] == '\0'));
 }
 
 /* Thanks SPICE leapseconds.tls kernel! -cwp */

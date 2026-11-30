@@ -345,6 +345,17 @@ DAS_API DasUnits DasUnits_reduce(DasUnits orig, double* pFactor);
  */
 DAS_API bool DasUnits_canConvert(DasUnits fromUnits , DasUnits toUnits);
 
+/** Do these units measure an angle?
+ *
+ * True for degrees and radians under most of their spellings or SI prefixes.
+ * Degrees are the angle units of a das stream; to ask for those alone compare
+ * with DASUNITS_DEGREES.
+ *
+ * @param units the units to check, NULL is not an angle
+ * @returns true if the units convert to degrees or to radians
+ */
+DAS_API bool DasUnits_isAngle(DasUnits units);
+
 
 /** Generic unit conversion utility
  * 

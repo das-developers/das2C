@@ -337,6 +337,40 @@ int main(int argc, char** argv) {
 	DasUnits_canConvert(NULL, DASUNITS_HERTZ);
 	DasUnits_canConvert(NULL, NULL);
 
+	/* Test 36b: the spelled out degree is "deg", alone and inside a product */
+	if((DasUnits_fromStr("degrees") != DASUNITS_DEGREES) ||
+	   (DasUnits_fromStr("Degree") != DASUNITS_DEGREES)){
+		printf("ERROR: Test 36b Failed, 'degrees' is '%s', expected '%s'\n",
+		       DasUnits_fromStr("degrees"), DASUNITS_DEGREES);
+		return 15;
+	}
+	if(!DasUnits_canConvert(DasUnits_fromStr("degrees s**-1"), DasUnits_fromStr("deg/s"))){
+		printf("ERROR: Test 36b Failed, 'degrees s**-1' does not convert to 'deg/s'\n");
+		return 15;
+	}
+
+	/* Test 36c: which units measure an angle */
+	const char* aAngle[] = {
+		"deg", "degrees", "Degrees", "rad", "radians", "Radians", "RADIAN", "mrad", NULL
+	};
+	const char* aNotAngle[] = {"", "nT", "km", "deg/s", "Radians/s", "radiance", "sr", "s", NULL};
+	for(int i = 0; aAngle[i] != NULL; ++i){
+		if(!DasUnits_isAngle(DasUnits_fromStr(aAngle[i]))){
+			printf("ERROR: Test 36c Failed, '%s' is not taken for an angle\n", aAngle[i]);
+			return 15;
+		}
+	}
+	for(int i = 0; aNotAngle[i] != NULL; ++i){
+		if(DasUnits_isAngle(DasUnits_fromStr(aNotAngle[i]))){
+			printf("ERROR: Test 36c Failed, '%s' is taken for an angle\n", aNotAngle[i]);
+			return 15;
+		}
+	}
+	if(DasUnits_isAngle(NULL) || DasUnits_isAngle(DASUNITS_UTC)){
+		printf("ERROR: Test 36c Failed, NULL or a time point is taken for an angle\n");
+		return 15;
+	}
+
 	/* Test 37: parsetime tells a padded 4-digit year from a 2-digit one by digit
 	   count, so small explicit years round-trip.  "0001-01-01" used to come back
 	   as the current year (the value 1 fell through the magnitude heuristic and

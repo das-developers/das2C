@@ -15,9 +15,15 @@ Newest release first.
 - An array read from a header `<values>` table has its type's default fill,
   not zero.
 
+### Behavior
+
+- Units: `degrees` and `degree` are read as `deg`.
+
 ### API
 
 - `dasrotsys_info()` describes the matrix and quaternion rotation layouts.
+
+- `DasUnits_isAngle()` says whether units measure an angle.
 
 
 ## 3.0.8 - 2026-11-29
