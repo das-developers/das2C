@@ -324,7 +324,7 @@ static const attr_expect_t g_aAttrExpect[] = {
 	   TENSOR_ORDER, but the attributes saying what the one component is */
 	{ "ex20_tracers_aci.cdf", "ts2_l1b_aci_ion_velocity_dir",
 	  "opsKind=vector|COMPONENT_SYSTEM=spherical|COMPONENT_ORDER=theta|"
-	  "FRAME_NAME=TS2_ACI_REDUCED|UNITS=degrees|AVG_TYPE=angle_degrees",
+	  "FRAME_NAME=TS2_ACI_REDUCED|UNITS=deg|AVG_TYPE=angle_degrees",
 	  "LABL_PTR_1|TENSOR_ORDER|REPRESENTATION_1|FRAME_CENTER|FRAME_FIXED|opsBody" },
 
 	/* two coordinates on index 1: energy takes DEPEND_1, the time offset the
