@@ -25,6 +25,12 @@ Newest release first.
 
 - `DasUnits_isAngle()` says whether units measure an angle.
 
+### Build and test
+
+- Linux: `OPENSSL=source` downloads OpenSSL 3.5.9 source and links it
+  statically, in place of the system's, as on MacOS.  The system's OpenSSL
+  stays the default.
+
 
 ## 3.0.8 - 2026-11-29
 

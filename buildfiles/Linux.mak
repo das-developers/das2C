@@ -28,6 +28,32 @@ LOC_CDF_DIST:=cdf39_1-dist
 LOC_CDF_URL:=https://spdf.gsfc.nasa.gov/pub/software/cdf/dist/cdf39_1/linux/$(LOC_CDF_DIST)-cdf.tar.gz
 LOC_CSPICE_URL:=https://naif.jpl.nasa.gov/pub/naif/toolkit//C/PC_Linux_GCC_64bit/packages/cspice.tar.Z
 
+# OPENSSL=source: the OpenSSL source distribution is downloaded and built as
+# static libraries under $(DEPS_DIR)/openssl, and the system's libssl and
+# libcrypto are not linked.  For binaries that have to run on distributions
+# other than the one that built them, such as a MATLAB mex file or a Python
+# wheel, since OpenSSL's shared library names differ between releases.  The
+# system's OpenSSL stays the default.  Needs perl, for OpenSSL's Configure.
+#
+# The version, URL and checksum are the same as in Darwin.mak, see there.
+LOC_OPENSSL_DIST:=openssl-3.5.9
+LOC_OPENSSL_URL:=https://github.com/openssl/openssl/releases/download/$(LOC_OPENSSL_DIST)/$(LOC_OPENSSL_DIST).tar.gz
+#LOC_OPENSSL_URL:=https://space.physics.uiowa.edu/spdr/packages/source/$(LOC_OPENSSL_DIST).tar.gz
+LOC_OPENSSL_SHA256:=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+
+# Absolute, OpenSSL's Configure requires it.  The libraries are given to the
+# linker by path so that no other libssl on the search path can stand in.
+# Old glibc keeps dlopen() in libdl, which a static libcrypto needs named.
+ifeq ($(OPENSSL),source)
+LOC_OPENSSL_INST:=$(CURDIR)/$(DEPS_DIR)/openssl
+LOC_OPENSSL_LIB:=$(LOC_OPENSSL_INST)/lib/libssl.a
+SSL_INC:=-I$(LOC_OPENSSL_INST)/include
+SSL_LNK:=$(LOC_OPENSSL_INST)/lib/libssl.a $(LOC_OPENSSL_INST)/lib/libcrypto.a -ldl
+else
+SSL_INC:=
+SSL_LNK:=-lssl -lcrypto
+endif
+
 ifeq ($(BLD_CDF),1)
 CDF_INC:=$(DEPS_DIR)/$(LOC_CDF_DIST)/src/include
 CDF_LIB:=$(DEPS_DIR)/$(LOC_CDF_DIST)/src/lib/libcdf.a
@@ -128,23 +154,23 @@ ifeq ($(CONDA_BUILD_STATE),)
 
 CC=gcc 
 
-CFLAGS= $(WARNINGS) $(OPTFLAGS) $(DEFINES) -fPIC -std=c99  -I.
+CFLAGS= $(WARNINGS) $(OPTFLAGS) $(DEFINES) -fPIC -std=c99  -I. $(SSL_INC)
 
-#-fstack-protector-strong 
+#-fstack-protector-strong
 
 #CTESTFLAGS=-Wall -fPIC -std=c99 -ggdb -I. $(CFLAGS)
 CTESTFLAGS=$(CFLAGS)
 
 # LDFLAGS is for packagers, rpm and deb builds pass their hardening flags
 # (PIE, full RELRO) here.  Unset in a plain build.
-LFLAGS= $(LDFLAGS) $(FFTW_LNK) -lexpat -lssl -lcrypto -lz -lm -lpthread
+LFLAGS= $(LDFLAGS) $(FFTW_LNK) -lexpat $(SSL_LNK) -lz -lm -lpthread
 
 else
 
-CFLAGS:=-std=c99 $(WARNINGS) -I. -Wno-format-security $(DEFINES) $(CFLAGS)
+CFLAGS:=-std=c99 $(WARNINGS) -I. $(SSL_INC) -Wno-format-security $(DEFINES) $(CFLAGS)
 CTESTFLAGS=-std=c99 -I. $(CFLAGS)
 
-LFLAGS:=$(LDFLAGS) $(FFTW_LNK) -lexpat -lssl -lcrypto -lz -lm -lpthread
+LFLAGS:=$(LDFLAGS) $(FFTW_LNK) -lexpat $(SSL_LNK) -lz -lm -lpthread
 
 endif
 
@@ -347,6 +373,9 @@ endif
 ifeq ($(CDF),yes)
 _DEPS+=$(CDF_SO_REDIST)
 endif
+ifeq ($(OPENSSL),source)
+_DEPS+=$(LOC_OPENSSL_LIB)
+endif
 
 build_dep:$(_DEPS)
 
@@ -389,6 +418,41 @@ endif
 $(DEPS_DIR)/$(LOC_CDF_DIST): | $(DEPS_DIR)
 	curl -f -L $(LOC_CDF_URL) > $(DEPS_DIR)/$(LOC_CDF_DIST)-cdf.tar.gz
 	cd $(DEPS_DIR) && tar -xvf $(LOC_CDF_DIST)-cdf.tar.gz
+
+# OPENSSL=source.  Static libraries only (no-shared) with the providers
+# compiled into libcrypto (no-module), so nothing has to be found at run
+# time.  The openssl program, tests and man pages aren't needed here.
+# Configure is given no target and picks the one for this machine.
+#
+# -fPIC is said outright because these archives also go into shared objects,
+# a mex file or a Python extension, and that link fails without it.
+#
+# --openssldir is where OpenSSL looks for openssl.cnf when it starts.  Its
+# default, under --prefix, would put this build directory's path into every
+# program; /usr/local/ssl is OpenSSL's own default without a prefix.  It is
+# also not where any distribution keeps its own openssl.cnf, so a program
+# built here starts the same way on all of them.  das2C doesn't verify
+# server certificates, so no CA files are needed there.
+#
+# DESTDIR is cleared so a staged install can't move them out of the link.
+# The license text goes beside them for packagers, as LICENSES/openssl.txt
+# in das2C's Windows packages.
+ifeq ($(OPENSSL),source)
+$(LOC_OPENSSL_LIB): | $(DEPS_DIR)/$(LOC_OPENSSL_DIST)
+	cd $(DEPS_DIR)/$(LOC_OPENSSL_DIST) && ./Configure \
+	 no-shared no-module no-apps no-tests no-docs -fPIC \
+	 --prefix=$(LOC_OPENSSL_INST) --libdir=lib --openssldir=/usr/local/ssl
+	cd $(DEPS_DIR)/$(LOC_OPENSSL_DIST) && $(MAKE) build_libs
+	cd $(DEPS_DIR)/$(LOC_OPENSSL_DIST) && $(MAKE) DESTDIR= install_dev
+	cp $(DEPS_DIR)/$(LOC_OPENSSL_DIST)/LICENSE.txt $(LOC_OPENSSL_INST)/LICENSE.txt
+
+# Checked before unpacking, and kept under a .part name until it passes
+$(DEPS_DIR)/$(LOC_OPENSSL_DIST): | $(DEPS_DIR)
+	curl -f -L $(LOC_OPENSSL_URL) > $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz.part
+	echo "$(LOC_OPENSSL_SHA256)  $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz.part" | sha256sum -c
+	mv $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz.part $(DEPS_DIR)/$(LOC_OPENSSL_DIST).tar.gz
+	cd $(DEPS_DIR) && tar -xzf $(LOC_OPENSSL_DIST).tar.gz
+endif
 
 # Run tests
 
