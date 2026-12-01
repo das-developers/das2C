@@ -63,7 +63,7 @@
 #define PROG "das_fetch"
 #define PERR (DASERR_MAX + 1)
 
-#define CRED_FILE     "servers"    /* under dasfs_userDir(); the older ~/.dasauth is not read */
+#define CRED_FILE     "creds"      /* under dasfs_userDir(); the older ~/.dasauth is not read */
 
 #ifndef _WIN32
 #define HOME_VAR "$HOME"           /* for help text, dasfs_userDir() does the lookup */

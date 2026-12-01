@@ -58,6 +58,8 @@ Newest release first.
 - das_fetch, das3_info and das3_cdf save credentials once a server takes
   them.  `--no-cred-save` turns that off.
 
+- das_fetch, das3_info and das3_cdf keep credentials in `~/.das/creds`.
+
 ### Build and test
 
 - Linux: `OPENSSL=source` downloads OpenSSL 3.5.9 source and links it

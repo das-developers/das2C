@@ -60,7 +60,7 @@
 #define DASCDF_COMP_STR_SZ 32  /* room for one component label or units string */
 #define DASCDF_MAX_ATTR_MAP 16 /* --prop-map entries */
 
-#define CRED_FILE     "servers"    /* under dasfs_userDir() */
+#define CRED_FILE     "creds"      /* under dasfs_userDir() */
 #define DEF_TEMP_DIR  "cdftmp"     /* under dasfs_userDir(), so one rm -r clears it */
 
 #define LOC_PATH_LEN 256

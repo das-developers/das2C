@@ -38,7 +38,7 @@
 /* Globals */
 
 #define PERR DASERR_MAX + 1
-#define CRED_FILE "servers"   /* under dasfs_userDir() */
+#define CRED_FILE "creds"     /* under dasfs_userDir() */
 #define PROG "das3_info"
 
 #ifndef _WIN32

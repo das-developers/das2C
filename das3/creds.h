@@ -548,7 +548,7 @@ DAS_API int DasCredMgr_save(DasCredMgr* pThis);
  * standard error for each credential a server has newly taken:
  *
  * @code
- *   das_fetch: credentials for "Juno Team" saved in /home/me/.das/servers
+ *   das_fetch: credentials for "Juno Team" saved in /home/me/.das/creds
  * @endcode
  *
  * The directory for the key file is made if need be.  With nothing new
