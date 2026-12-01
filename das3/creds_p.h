@@ -33,9 +33,11 @@ extern "C" {
 
 /* Get the Authorization header value for a request, prompting if needed
  *
- * A usable credential (has a secret, not rejected, not expired) is used if
- * one matches.  Otherwise the prompt, if any, is asked and what it returns
- * is kept for next time.
+ * sUrl is the request the server answered with a 401 and sRealm the realm
+ * that answer named, NULL if none.  The login is looked up by the URL's
+ * server, see dascred_origin(), and that realm.  A usable credential (has a
+ * secret, not rejected, not expired) is used if there is one.  Otherwise
+ * the prompt, if any, is asked and what it returns is kept for next time.
  *
  * sBuf gets the whole value, "Basic ..." or "Bearer ...", for uLen at
  * least DASCRED_AUTH_SZ.
@@ -45,8 +47,8 @@ extern "C" {
  * done with it.
  */
 int16_t _DasCredMngr_getHttpAuth(
-	DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset, char* sBuf, size_t uLen
+	DasCredMgr* pThis, const char* sUrl, const char* sRealm, char* sBuf,
+	size_t uLen
 );
 
 /* Mark the secret the server just refused (HTTP 401)
@@ -56,6 +58,13 @@ int16_t _DasCredMngr_getHttpAuth(
  * nothing about it and must not come here.
  */
 void _DasCredMngr_authFailed(DasCredMgr* pThis, int16_t nCred, const char* sMsg);
+
+/* Note that a server took the secret: a request that carried it, sent
+ * because that server asked with a 401, was answered with success.  Until
+ * this is called for a secret set in this process, a refusal of it is not
+ * written to the store, see DasCredMgr_save().
+ */
+void _DasCredMngr_authAccepted(DasCredMgr* pThis, int16_t nCred);
 
 /* Wipe memory that held a secret, in a way the compiler can't drop */
 void _dascred_wipe(void* pMem, size_t uLen);

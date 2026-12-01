@@ -19,6 +19,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <time.h>
 
@@ -50,8 +51,8 @@
  * pasted in.  The shape was chosen so OAuth 2.0 can be added without breaking
  * the public API.  How the pieces are meant to fit:
  *
- * Records and secrets.  A record says where a login applies (server, realm,
- * das2 dataset).  A secret is what gets sent, with its scheme, expiration and
+ * Records and secrets.  A record says where a login applies (server and
+ * realm).  A secret is what gets sent, with its scheme, expiration and
  * flags.  An access token is a secret like any other; it expires and is
  * replaced, the record stays.  A refresh token is a second secret for the
  * same record.  Add it as a second row index in cred_rec and a
@@ -90,10 +91,17 @@
  * from, show the issuer in the prompt, and ask for tokens bound to the das
  * server (RFC 8707 resource indicators).
  *
- * Matching.  Basic logins are per endpoint, tokens belong to an issuer and
- * may work at many hosts (Earthdata Login across DAACs).  The header calls
- * exact server matching the rule of this version, not a promise, so issuer
- * scoped records can widen it later.
+ * Matching.  Basic logins are per server and realm, tokens belong to an
+ * issuer and may work at many hosts (Earthdata Login across DAACs).  The
+ * header calls exact server matching the rule of this version, not a
+ * promise, so issuer scoped records can widen it later.
+ *
+ * Nothing is kept per URL.  A server and realm either has a working login
+ * or it does not, so a password got right at one data source works at the
+ * rest, and there is no mark on a source to clear afterwards.  The cost is
+ * that the manager cannot tell "this user may not read this source" from
+ * "this password is wrong" unless the server does: 403 for the first, 401
+ * for the second.  dasflex does as of 2026-11-30.
  *
  * Sender constrained tokens.  DPoP (RFC 9449) needs a second header signed
  * over the method and URL.  Since getHttpAuth is private, change it to emit
@@ -103,6 +111,16 @@
  * on its own again, across processes too since the flag is saved.  Many
  * institutional logins lock an account after a few failures, an unattended
  * job resending a known bad password would do that.  Only 401 rejects.
+ * The flag is saved for a secret that worked once and then stopped.  One
+ * that was refused before any server took it is a typing mistake, often a
+ * near miss of a real password or the password for somewhere else, and is
+ * kept out of the file, see REC_UNTRIED.
+ *
+ * What gets written.  A secret a person typed at the prompt is written once
+ * a server has taken it and not before, so the file only ever gains
+ * passwords that work.  A secret the program set itself, a pasted token or a
+ * login it proved some other way, is the program's to save when it likes,
+ * unless a server has refused it.  REC_ASKED tells the two apart.
  *
  * Memory.  Secrets are wiped when replaced or removed, the secrets array is
  * DASARY_WIPE_ON_FREE so every block it frees is zeroed, including the old one each
@@ -269,7 +287,7 @@ static int _termReadline(char* sBuf, size_t uLen, bool bEcho)
 #endif
 
 bool DasCredMgr_termPrompt(
-	void* pUser, const char* sServer, const char* sRealm, const char* sDataset,
+	void* pUser, const char* sServer, const char* sRealm, const char* sUrl,
 	const char* sMessage, char* sUser, size_t uUserSz, char* sPass,
 	size_t uPassSz
 ){
@@ -286,7 +304,21 @@ bool DasCredMgr_termPrompt(
 		fprintf(stderr, "NOTE:    %s\n", sMessage);
 	if(sServer != NULL)  fprintf(stderr, "   Server:  %s\n", sServer);
 	if((sRealm != NULL)&&(sRealm[0] != '\0'))     fprintf(stderr, "   Realm:   %s\n", sRealm);
-	if((sDataset != NULL)&&(sDataset[0] != '\0')) fprintf(stderr, "   Dataset: %s\n", sDataset);
+
+	/* Which source drew the 401.  The login is for the whole realm, this is
+	   so the user knows what they were reaching for.  The query is left off,
+	   it is long and says nothing here, except for a das2 server, which
+	   names the source there. */
+	DasUrlParts parts;
+	if((sUrl != NULL) && DasUrlParts_fromStr(&parts, sUrl)){
+		size_t uPath = 0, uSet = 0;
+		const char* pPath = DasUrlParts_get(&parts, sUrl, DASURLPART_PATH, &uPath);
+		const char* pSet = DasUrlParts_get(&parts, sUrl, DASURLPART_DATASET, &uSet);
+		if((pPath != NULL) && (uPath > 1))
+			fprintf(stderr, "   Asked by: %.*s\n", (int)uPath, pPath);
+		if((pSet != NULL) && (uSet > 0))
+			fprintf(stderr, "   Dataset: %.*s\n", (int)uSet, pSet);
+	}
 
 	int nRet;
 	while(true){
@@ -348,6 +380,15 @@ void _dascred_wipe(void* pMem, size_t uLen)
 #define REC_DIRTY      0x04000000  /* changed here since the last load/save */
 #define REC_SEEN       0x08000000  /* used only during a load or save */
 
+/* The secret was set in this process, is not in the store, and no server
+   has taken it yet.  If it is refused in that state it is not written to
+   the store.  Reported as DASCRED_UNTRIED. */
+#define REC_UNTRIED    0x10000000
+
+/* The secret came from the prompt.  Until a server takes it, it is not
+   written to the store at all. */
+#define REC_ASKED      0x20000000
+
 #define MSG_SZ  1024
 
 #define STORE_NONE 0
@@ -359,9 +400,8 @@ typedef struct cred_rec {
 	das_auth eScheme;
 	int64_t    nExpires;    /* Unix seconds UTC, 0 for never */
 	ptrdiff_t  iSecret;     /* row in pSecrets, -1 for none */
-	char sServer[DASCRED_SRV_SZ];
+	char sServer[DASCRED_SRV_SZ];  /* always as dascred_origin() writes it */
 	char sRealm[DASCRED_REALM_SZ];
-	char sDataset[DASCRED_DSET_SZ];
 } cred_rec;
 
 struct das_credmgr_t {
@@ -400,11 +440,11 @@ static cred_rec* _DasCredMngr_recById(const DasCredMgr* pThis, int16_t nCred)
 	return NULL;
 }
 
-/* Exact match on all three strings, live records only, or only removed ones
-   with changes not yet saved */
+/* Exact match on both strings, live records only, or only removed ones
+   with changes not yet saved.  sServer must be an origin already. */
 static cred_rec* _DasCredMngr_findExact(
 	const DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset, bool bRemoved
+	bool bRemoved
 ){
 	size_t uN;
 	cred_rec* pRecs = _DasCredMngr_recs(pThis, &uN);
@@ -415,8 +455,7 @@ static cred_rec* _DasCredMngr_findExact(
 		}
 		else if(!_recLive(p)) continue;
 
-		if((strcmp(p->sServer, sServer) == 0) && (strcmp(p->sRealm, sRealm) == 0) &&
-		   (strcmp(p->sDataset, sDataset) == 0))
+		if((strcmp(p->sServer, sServer) == 0) && (strcmp(p->sRealm, sRealm) == 0))
 			return p;
 	}
 	return NULL;
@@ -542,9 +581,8 @@ static bool _DasCredMngr_putSecret(
 	return true;
 }
 
-/* Server, realm and dataset are saved in a '|' separated file and some go
-   out in HTTP headers, so no separators and no control characters.  UTF-8
-   is fine. */
+/* Server and realm are saved in a '|' separated file, so no separators and
+   no control characters.  UTF-8 is fine. */
 static bool _okText(const char* s, size_t uMax, const char* sWhat, bool bLog)
 {
 	size_t uLen = strlen(s);
@@ -590,8 +628,7 @@ static bool _okSecret(const char* s, bool bLog)
 
 /* Returns the new ID, or -1 if the manager has used them all */
 static int16_t _DasCredMngr_newRec(
-	DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset, uint32_t uFlags
+	DasCredMgr* pThis, const char* sServer, const char* sRealm, uint32_t uFlags
 ){
 	if(pThis->nNextId > INT16_MAX){
 		daserrf(DASERR_CRED, "This credentials manager has made %d credentials, "
@@ -607,7 +644,6 @@ static int16_t _DasCredMngr_newRec(
 	/* Lengths were checked, these always fit */
 	strncpy(rec.sServer, sServer, DASCRED_SRV_SZ - 1);
 	strncpy(rec.sRealm, sRealm, DASCRED_REALM_SZ - 1);
-	strncpy(rec.sDataset, sDataset, DASCRED_DSET_SZ - 1);
 
 	if(DasAry_append(pThis->pRecs, (const uint8_t*)&rec, 1) == NULL) return -1;
 	++(pThis->nNextId);
@@ -619,17 +655,54 @@ static int16_t _DasCredMngr_newRec(
 
 void init_DasCred(
 	DasCred* pCred, char* sServer, size_t uServerSz, char* sRealm,
-	size_t uRealmSz, char* sDataset, size_t uDatasetSz
+	size_t uRealmSz
 ){
 	memset(pCred, 0, sizeof(DasCred));  /* zeroed expires is the null datum */
 
 	pCred->sServer = sServer;   pCred->uServerSz  = sServer  ? uServerSz : 0;
 	pCred->sRealm = sRealm;     pCred->uRealmSz   = sRealm   ? uRealmSz : 0;
-	pCred->sDataset = sDataset; pCred->uDatasetSz = sDataset ? uDatasetSz : 0;
 
 	if(pCred->uServerSz > 0)  sServer[0] = '\0';
 	if(pCred->uRealmSz > 0)   sRealm[0] = '\0';
-	if(pCred->uDatasetSz > 0) sDataset[0] = '\0';
+}
+
+/* The one place a URL becomes the string logins are filed under, so that
+   the HTTP client, the key file and callers can't disagree about it */
+bool dascred_origin(const char* sUrl, char* sBuf, size_t uLen)
+{
+	if((sBuf == NULL)||(uLen == 0)) return false;
+	sBuf[0] = '\0';
+
+	DasUrlParts parts;
+	if((sUrl == NULL) || !DasUrlParts_fromStr(&parts, sUrl)) return false;
+
+	size_t uScheme = 0, uHost = 0, uPort = 0;
+	const char* pScheme = DasUrlParts_get(&parts, sUrl, DASURLPART_SCHEME, &uScheme);
+	const char* pHost = DasUrlParts_get(&parts, sUrl, DASURLPART_HOST, &uHost);
+	const char* pPort = DasUrlParts_get(&parts, sUrl, DASURLPART_PORT, &uPort);
+	if((pScheme == NULL)||(pHost == NULL)||(uHost == 0)) return false;
+
+	/* A port that is the scheme's own is left off, so that a URL written
+	   with ":443" and one written without file under the same server */
+	bool bHttps = (uScheme == 5) && (strncasecmp(pScheme, "https", 5) == 0);
+	bool bHttp  = (uScheme == 4) && (strncasecmp(pScheme, "http", 4) == 0);
+	if((pPort != NULL) && ((bHttps && (uPort == 3) && (strncmp(pPort, "443", 3) == 0)) ||
+	                       (bHttp  && (uPort == 2) && (strncmp(pPort, "80", 2) == 0))))
+		uPort = 0;
+
+	size_t uNeed = uScheme + 3 + uHost + ((uPort > 0) ? uPort + 1 : 0);
+	if(uNeed >= uLen) return false;
+
+	char* p = sBuf;
+	for(size_t u = 0; u < uScheme; ++u) *p++ = (char)tolower((unsigned char)pScheme[u]);
+	memcpy(p, "://", 3); p += 3;
+	for(size_t u = 0; u < uHost; ++u) *p++ = (char)tolower((unsigned char)pHost[u]);
+	if(uPort > 0){
+		*p++ = ':';
+		memcpy(p, pPort, uPort); p += uPort;
+	}
+	*p = '\0';
+	return true;
 }
 
 static void _copyStr(char* sDest, size_t uSz, const char* sSrc, int* pRet)
@@ -650,7 +723,8 @@ static int _DasCredMngr_copyOut(
 	int nRet = DAS_OKAY;
 	pOut->id = pRec->nCred;
 	pOut->flags = _DasCredMngr_secFlags(pThis, pRec) |
-	               (_recExpired(pRec) ? DASCRED_EXPIRED : 0);
+	               (_recExpired(pRec) ? DASCRED_EXPIRED : 0) |
+	               (((pRec->uFlags & REC_UNTRIED) && (pRec->iSecret >= 0)) ? DASCRED_UNTRIED : 0);
 	pOut->scheme = (pRec->iSecret >= 0) ? pRec->eScheme : DASAUTH_NONE;
 	if(pRec->nExpires != 0)
 		DasDatum_set(
@@ -661,7 +735,6 @@ static int _DasCredMngr_copyOut(
 
 	_copyStr(pOut->sServer, pOut->uServerSz, pRec->sServer, &nRet);
 	_copyStr(pOut->sRealm, pOut->uRealmSz, pRec->sRealm, &nRet);
-	_copyStr(pOut->sDataset, pOut->uDatasetSz, pRec->sDataset, &nRet);
 	return nRet;
 }
 
@@ -703,25 +776,28 @@ void del_DasCredMgr(DasCredMgr* pThis)
 /* Records and secrets */
 
 int16_t DasCredMgr_addCred(
-	DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset
+	DasCredMgr* pThis, const char* sServer, const char* sRealm
 ){
 	if((pThis == NULL)||(sServer == NULL)||(sServer[0] == '\0')){
 		daserrf(DASERR_CRED, "A credential needs a manager and a server");
 		return -1;
 	}
 	if(sRealm == NULL) sRealm = "";
-	if(sDataset == NULL) sDataset = "";
 
-	if(!_okText(sServer, DASCRED_SRV_SZ, "server", true) ||
-	   !_okText(sRealm, DASCRED_REALM_SZ, "realm", true) ||
-	   !_okText(sDataset, DASCRED_DSET_SZ, "dataset", true))
+	char sOrigin[DASCRED_SRV_SZ];
+	if(!dascred_origin(sServer, sOrigin, sizeof(sOrigin))){
+		daserrf(DASERR_CRED, "'%s' is not the URL of a server, or is too long "
+		          "to be kept", sServer);
+		return -1;
+	}
+	if(!_okText(sOrigin, DASCRED_SRV_SZ, "server", true) ||
+	   !_okText(sRealm, DASCRED_REALM_SZ, "realm", true))
 		return -1;
 
-	cred_rec* pRec = _DasCredMngr_findExact(pThis, sServer, sRealm, sDataset, false);
+	cred_rec* pRec = _DasCredMngr_findExact(pThis, sOrigin, sRealm, false);
 	if(pRec != NULL) return pRec->nCred;
 
-	return _DasCredMngr_newRec(pThis, sServer, sRealm, sDataset, REC_DIRTY);
+	return _DasCredMngr_newRec(pThis, sOrigin, sRealm, REC_DIRTY);
 }
 
 int DasCredMgr_setSecret(
@@ -738,6 +814,7 @@ int DasCredMgr_setSecret(
 		pRec->eScheme = DASAUTH_NONE;
 		pRec->nExpires = 0;
 		pRec->uFlags |= REC_DIRTY;
+		pRec->uFlags &= ~(REC_UNTRIED | REC_ASKED);
 		return DAS_OKAY;
 	}
 
@@ -762,7 +839,8 @@ int DasCredMgr_setSecret(
 		return daserrf(DASERR_CRED, "Could not store the secret");
 	pRec->eScheme = eScheme;
 	pRec->nExpires = nExpires;
-	pRec->uFlags |= REC_DIRTY;
+	pRec->uFlags |= (REC_DIRTY | REC_UNTRIED);
+	pRec->uFlags &= ~REC_ASKED;    /* the prompt path sets it afterwards */
 	return DAS_OKAY;
 }
 
@@ -812,50 +890,30 @@ int DasCredMgr_rmCred(DasCredMgr* pThis, int16_t nCred)
 /* ************************************************************************* */
 /* Lookup */
 
-/* The best record for a request.  A record for the request's dataset beats
- * one for the whole server, a record naming the request's realm beats one for
- * any realm.  A request with no realm takes a record with any realm. */
+/* The record for a server and realm, or NULL.  Both must be equal: a
+ * record with no realm is for a server that names none, not a login for
+ * every realm there.  With the das2 dataset and the path gone from the key,
+ * a looser rule would hand one line to a whole host. */
 static cred_rec* _DasCredMngr_match(
-	const DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset, bool bUsable
+	const DasCredMgr* pThis, const char* sOrigin, const char* sRealm, bool bUsable
 ){
 	if(sRealm == NULL) sRealm = "";
-	if(sDataset == NULL) sDataset = "";
-
-	size_t uN;
-	cred_rec* pRecs = _DasCredMngr_recs(pThis, &uN);
-	cred_rec* pBest = NULL;
-	int nBest = -1;
-	for(size_t u = 0; u < uN; ++u){
-		cred_rec* p = pRecs + u;
-		if(!_recLive(p) || (strcmp(p->sServer, sServer) != 0)) continue;
-
-		int nScore = 0;
-		if(p->sDataset[0] != '\0'){
-			if(strcmp(p->sDataset, sDataset) != 0) continue;
-			nScore += 2;
-		}
-		if((sRealm[0] != '\0')&&(p->sRealm[0] != '\0')){
-			if(strcmp(p->sRealm, sRealm) != 0) continue;
-			nScore += 1;
-		}
-		if(bUsable && !_DasCredMngr_usable(pThis, p)) continue;
-
-		if(nScore > nBest){ pBest = p; nBest = nScore; }
-	}
-	return pBest;
+	cred_rec* pRec = _DasCredMngr_findExact(pThis, sOrigin, sRealm, false);
+	if((pRec != NULL) && bUsable && !_DasCredMngr_usable(pThis, pRec)) return NULL;
+	return pRec;
 }
 
 int DasCredMgr_findCred(
 	const DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset, bool bValidOnly, DasCred* pOut
+	bool bValidOnly, DasCred* pOut
 ){
 	if((pThis == NULL)||(sServer == NULL)||(pOut == NULL))
 		return daserrf(DASERR_CRED, "NULL manager, server or output record");
 
-	const cred_rec* pRec = _DasCredMngr_match(
-		pThis, sServer, sRealm, sDataset, bValidOnly
-	);
+	char sOrigin[DASCRED_SRV_SZ];
+	if(!dascred_origin(sServer, sOrigin, sizeof(sOrigin))) return DASCRED_NONE;
+
+	const cred_rec* pRec = _DasCredMngr_match(pThis, sOrigin, sRealm, bValidOnly);
 	if(pRec == NULL) return DASCRED_NONE;
 	return _DasCredMngr_copyOut(pThis, pRec, pOut);
 }
@@ -941,13 +999,16 @@ static int16_t _DasCredMngr_authValue(
 }
 
 int16_t _DasCredMngr_getHttpAuth(
-	DasCredMgr* pThis, const char* sServer, const char* sRealm,
-	const char* sDataset, char* sBuf, size_t uLen
+	DasCredMgr* pThis, const char* sUrl, const char* sRealm, char* sBuf,
+	size_t uLen
 ){
-	if((pThis == NULL)||(sServer == NULL)||(sBuf == NULL)||(uLen == 0))
+	if((pThis == NULL)||(sUrl == NULL)||(sBuf == NULL)||(uLen == 0))
 		return DASCRED_NONE;
 
-	const cred_rec* pRec = _DasCredMngr_match(pThis, sServer, sRealm, sDataset, true);
+	char sOrigin[DASCRED_SRV_SZ];
+	if(!dascred_origin(sUrl, sOrigin, sizeof(sOrigin))) return DASCRED_NONE;
+
+	const cred_rec* pRec = _DasCredMngr_match(pThis, sOrigin, sRealm, true);
 	if(pRec != NULL) return _DasCredMngr_authValue(pThis, pRec, sBuf, uLen);
 
 	if(pThis->fPrompt == NULL) return DASCRED_NONE;
@@ -960,7 +1021,7 @@ int16_t _DasCredMngr_getHttpAuth(
 	while(true){
 		sUser[0] = '\0';
 		sPass[0] = '\0';
-		if(!pThis->fPrompt(pThis->pPromptUser, sServer, sRealm, sDataset, sMsg,
+		if(!pThis->fPrompt(pThis->pPromptUser, sOrigin, sRealm, sUrl, sMsg,
 		                   sUser, sizeof(sUser), sPass, sizeof(sPass)))
 			break;
 		sUser[sizeof(sUser) - 1] = '\0';  /* in case a prompt filled them */
@@ -971,13 +1032,13 @@ int16_t _DasCredMngr_getHttpAuth(
 			continue;
 		}
 
-		int16_t nCred = DasCredMgr_addCred(pThis, sServer, sRealm, sDataset);
+		int16_t nCred = DasCredMgr_addCred(pThis, sOrigin, sRealm);
 		if(nCred < 1) break;
 		if(DasCredMgr_setUserPass(pThis, nCred, sUser, sPass) != DAS_OKAY) break;
+		cred_rec* pNew = _DasCredMngr_recById(pThis, nCred);
+		pNew->uFlags |= REC_ASKED;
 
-		nRet = _DasCredMngr_authValue(
-			pThis, _DasCredMngr_recById(pThis, nCred), sBuf, uLen
-		);
+		nRet = _DasCredMngr_authValue(pThis, pNew, sBuf, uLen);
 		pThis->sLastMsg[0] = '\0';
 		break;
 	}
@@ -999,6 +1060,13 @@ void _DasCredMngr_authFailed(DasCredMgr* pThis, int16_t nCred, const char* sMsg)
 	}
 	if(sMsg != NULL)
 		snprintf(pThis->sLastMsg, MSG_SZ, "%s", sMsg);
+}
+
+void _DasCredMngr_authAccepted(DasCredMgr* pThis, int16_t nCred)
+{
+	if(pThis == NULL) return;
+	cred_rec* pRec = _DasCredMngr_recById(pThis, nCred);
+	if(pRec != NULL) pRec->uFlags &= ~(REC_UNTRIED | REC_ASKED);
 }
 
 /* ************************************************************************* */
@@ -1042,26 +1110,31 @@ const char* DasCredMgr_store(const DasCredMgr* pThis)
  *
  * One credential per line, '|' separated:
  *
- *   server|realm|key|value|key|value|...|[XXXXXX]secret
+ *   server|realm|scheme|key=value|...|[XXXXXX]secret
  *
- * Keys are "scheme" (basic, bearer, none), required, and "dataset" and
- * "expires" (ISO 8601 UTC).  A secret pasted in without the [XXXXXX] prefix
- * has flags 0 and gets one on the next save.
+ * The server is as dascred_origin() writes it, "https://host[:port]" with no
+ * path.  The scheme is basic, bearer or none.  The one key is "expires"
+ * (ISO 8601 UTC).  A secret pasted in without the [XXXXXX] prefix has flags
+ * 0 and gets one on the next save.
  *
  * Anything else, comments, lines from a newer version with keys this one
  * doesn't know, is kept as is when saving.  Lines with unknown keys are not
  * used: a key this version can't read might narrow where the credential
  * applies, and ignoring it would send the secret too widely.
+ *
+ * Lines from before 3.0.9 are in that "anything else".  They had the word
+ * "scheme" where the scheme now is and a whole source URL for the server,
+ * and are not read: a login filed under one source's URL was never promised
+ * to the rest of the server, and widening it on its owner's behalf is not
+ * this code's call.
  */
 
-#define LINE_SZ (DASCRED_SRV_SZ + DASCRED_REALM_SZ + DASCRED_DSET_SZ + \
-                  DASCRED_SECRET_SZ + 256)
+#define LINE_SZ (DASCRED_SRV_SZ + DASCRED_REALM_SZ + DASCRED_SECRET_SZ + 256)
 #define MAX_FIELDS 15
 
 typedef struct cred_line {
 	const char* sServer;
 	const char* sRealm;
-	const char* sDataset;
 	das_auth  eScheme;
 	int64_t     nExpires;
 	uint32_t    uFlags;
@@ -1079,9 +1152,14 @@ static char* _trim(char* s)
 }
 
 /* Parse one line in place.  Returns true for a usable credential line.  Lines
-   that look like credentials but aren't get a warning, without their text. */
-static bool _parseLine(char* sLine, cred_line* pOut, const char* sFile, int nLine)
-{
+   that look like credentials but aren't get a warning, without their text.
+   sOrigin, DASCRED_SRV_SZ bytes, holds the server pOut points to.  Lines
+   from before 3.0.9 are counted in *pnOld and not warned of here, a file
+   of them would say the same thing once a line. */
+static bool _parseLine(
+	char* sLine, cred_line* pOut, char* sOrigin, const char* sFile, int nLine,
+	int* pnOld
+){
 	char* s = _trim(sLine);
 	if((s[0] == '\0')||(s[0] == '#')) return false;
 	if(strchr(s, '|') == NULL) return false;
@@ -1100,35 +1178,62 @@ static bool _parseLine(char* sLine, cred_line* pOut, const char* sFile, int nLin
 	}
 	for(int i = 0; i < nFields; ++i) aField[i] = _trim(aField[i]);
 
-	if((nFields < 3)||((nFields % 2) == 0)||(aField[0][0] == '\0')){
+	/* server, realm, scheme and secret at the least */
+	if((nFields < 4)||(aField[0][0] == '\0')){
 		daslog_warnf("%s,%d: Not a credential, line kept but not used", sFile, nLine);
 		return false;
 	}
 
 	memset(pOut, 0, sizeof(cred_line));
-	pOut->sServer = aField[0];
 	pOut->sRealm = aField[1];
-	pOut->sDataset = "";
-	bool bScheme = false;
 
-	for(int i = 2; i < nFields - 1; i += 2){
-		const char* sKey = aField[i];
-		const char* sVal = aField[i+1];
+	const char* sScheme = aField[2];
+	if(strcasecmp(sScheme, "basic") == 0)       pOut->eScheme = DASAUTH_BASIC;
+	else if(strcasecmp(sScheme, "bearer") == 0) pOut->eScheme = DASAUTH_BEARER;
+	else if(strcasecmp(sScheme, "none") == 0)   pOut->eScheme = DASAUTH_NONE;
+	else if((strcmp(sScheme, "scheme") == 0)||(strcmp(sScheme, "dataset") == 0)){
+		/* The first key of a line from before 3.0.9, see above */
+		++(*pnOld);
+		return false;
+	}
+	else{
+		daslog_warnf("%s,%d: Unknown scheme, line kept but not used", sFile, nLine);
+		return false;
+	}
 
-		if(strcmp(sKey, "dataset") == 0){
-			pOut->sDataset = sVal;
+	/* The server has to be a server and nothing more.  Case and a default
+	   port are forgiven, a path is not: it says the line was meant for less
+	   than the whole server. */
+	DasUrlParts parts;
+	size_t uPath = 0, uPart = 0;
+	bool bPlain = DasUrlParts_fromStr(&parts, aField[0]) &&
+		dascred_origin(aField[0], sOrigin, DASCRED_SRV_SZ);
+	if(bPlain){
+		DasUrlParts_get(&parts, aField[0], DASURLPART_PATH, &uPath);
+		if(uPath > 0) bPlain = false;
+		if(DasUrlParts_get(&parts, aField[0], DASURLPART_QUERY, &uPart) != NULL) bPlain = false;
+		if(DasUrlParts_get(&parts, aField[0], DASURLPART_FRAGMENT, &uPart) != NULL) bPlain = false;
+		if(DasUrlParts_get(&parts, aField[0], DASURLPART_USERINFO, &uPart) != NULL) bPlain = false;
+	}
+	if(!bPlain){
+		daslog_warnf("%s,%d: The server is not of the form scheme://host[:port], "
+		              "line kept but not used", sFile, nLine);
+		return false;
+	}
+	pOut->sServer = sOrigin;
+
+	for(int i = 3; i < nFields - 1; ++i){
+		char* sKey = aField[i];
+		char* sVal = strchr(sKey, '=');
+		if(sVal == NULL){
+			daslog_warnf("%s,%d: A field that is not key=value, line kept but not "
+			              "used", sFile, nLine);
+			return false;
 		}
-		else if(strcmp(sKey, "scheme") == 0){
-			bScheme = true;
-			if(strcasecmp(sVal, "basic") == 0)       pOut->eScheme = DASAUTH_BASIC;
-			else if(strcasecmp(sVal, "bearer") == 0) pOut->eScheme = DASAUTH_BEARER;
-			else if(strcasecmp(sVal, "none") == 0)   pOut->eScheme = DASAUTH_NONE;
-			else{
-				daslog_warnf("%s,%d: Unknown scheme, line kept but not used", sFile, nLine);
-				return false;
-			}
-		}
-		else if(strcmp(sKey, "expires") == 0){
+		*sVal = '\0';
+		++sVal;
+
+		if(strcmp(sKey, "expires") == 0){
 			DasTime dt;
 			if(!DasTime_fromStr(&dt, sVal)){
 				daslog_warnf("%s,%d: Unreadable expiration, line kept but not used",
@@ -1151,15 +1256,10 @@ static bool _parseLine(char* sLine, cred_line* pOut, const char* sFile, int nLin
 		pOut->uFlags = 0;
 	pOut->uFlags &= SEC_STORED;
 
-	if(!bScheme){
-		daslog_warnf("%s,%d: No scheme, line kept but not used", sFile, nLine);
-		return false;
-	}
 	pOut->sSecret = (pOut->eScheme == DASAUTH_NONE) ? "" : sSecret;
 
 	if(!_okText(pOut->sServer, DASCRED_SRV_SZ, "server", false) ||
 	   !_okText(pOut->sRealm, DASCRED_REALM_SZ, "realm", false) ||
-	   !_okText(pOut->sDataset, DASCRED_DSET_SZ, "dataset", false) ||
 	   ((pOut->eScheme != DASAUTH_NONE) && !_okSecret(pOut->sSecret, false))){
 		daslog_warnf("%s,%d: A field is too long or holds characters it can't, "
 		              "line kept but not used", sFile, nLine);
@@ -1174,9 +1274,7 @@ static cred_rec* _DasCredMngr_absorb(
 	DasCredMgr* pThis, cred_rec* pRec, const cred_line* pLine, int* pChanged
 ){
 	if(pRec == NULL){
-		int16_t nCred = _DasCredMngr_newRec(
-			pThis, pLine->sServer, pLine->sRealm, pLine->sDataset, 0
-		);
+		int16_t nCred = _DasCredMngr_newRec(pThis, pLine->sServer, pLine->sRealm, 0);
 		if(nCred < 1) return NULL;
 		pRec = _DasCredMngr_recById(pThis, nCred);
 		++(*pChanged);
@@ -1196,8 +1294,18 @@ static cred_rec* _DasCredMngr_absorb(
 		_DasCredMngr_putSecret(pThis, pRec, pLine->uFlags, pLine->sSecret);
 	pRec->eScheme = pLine->eScheme;
 	pRec->nExpires = pLine->nExpires;
-	pRec->uFlags &= ~REC_DIRTY;
+	/* What the store holds was saved by someone, it is not a new guess */
+	pRec->uFlags &= ~(REC_DIRTY | REC_UNTRIED | REC_ASKED);
 	return pRec;
+}
+
+/* A secret that is not to be written yet: no server has taken it, and
+   either a server has refused it or a person typed it at the prompt.  See
+   "What gets written" at the top. */
+static bool _DasCredMngr_unproven(const DasCredMgr* pThis, const cred_rec* pRec)
+{
+	return (pRec->uFlags & REC_UNTRIED) && ((pRec->uFlags & REC_ASKED) ||
+	       (_DasCredMngr_secFlags(pThis, pRec) & DASCRED_REJECTED));
 }
 
 static bool _DasCredMngr_emit(
@@ -1209,14 +1317,12 @@ static bool _DasCredMngr_emit(
 		else if(pRec->eScheme == DASAUTH_BEARER) sScheme = "bearer";
 	}
 
-	fprintf(pOut, "%s|%s", pRec->sServer, pRec->sRealm);
-	if(pRec->sDataset[0] != '\0') fprintf(pOut, "|dataset|%s", pRec->sDataset);
-	fprintf(pOut, "|scheme|%s", sScheme);
+	fprintf(pOut, "%s|%s|%s", pRec->sServer, pRec->sRealm, sScheme);
 	if(pRec->nExpires != 0){
 		DasTime dt;
 		char sTime[64];
 		DasTime_fromPoint(&dt, (double)pRec->nExpires, DASUNITS_T1970);
-		fprintf(pOut, "|expires|%s", DasTime_toIsoC(&dt, 0, sTime, sizeof(sTime)));
+		fprintf(pOut, "|expires=%s", DasTime_toIsoC(&dt, 0, sTime, sizeof(sTime)));
 	}
 	if(pRec->iSecret >= 0)
 		fprintf(pOut, "|%s\n", _DasCredMngr_row(pThis, pRec->iSecret));
@@ -1370,6 +1476,7 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 	FILE* pIn = NULL;
 	FILE* pOut = NULL;
 	char sTmp[DASCRED_STORE_SZ + 16] = {'\0'};
+	char sOrigin[DASCRED_SRV_SZ];
 	char* aLine = (char*)malloc(2 * LINE_SZ);  /* line and working copy */
 	if(aLine == NULL){
 		daserrf(DASERR_CRED, "Out of memory");
@@ -1397,6 +1504,7 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 	int nChanged = 0;
 	int nWritten = 0;
 	int nLine = 0;
+	int nOld = 0;
 	cred_line line;
 	bool bOkay = true;
 
@@ -1416,7 +1524,7 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 		}
 
 		memcpy(aWork, aLine, uLen + 1);
-		if(!_parseLine(aWork, &line, sPath, nLine)){
+		if(!_parseLine(aWork, &line, sOrigin, sPath, nLine, &nOld)){
 			if(pOut){
 				fputs(aLine, pOut);
 				if((uLen == 0)||(aLine[uLen - 1] != '\n')) fputc('\n', pOut);
@@ -1424,21 +1532,26 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 			continue;
 		}
 
-		cred_rec* pRec = _DasCredMngr_findExact(
-			pThis, line.sServer, line.sRealm, line.sDataset, false
-		);
+		cred_rec* pRec = _DasCredMngr_findExact(pThis, line.sServer, line.sRealm, false);
 		if((pRec != NULL) && (pRec->uFlags & REC_SEEN))
 			continue;   /* a repeat of an earlier line, the first one wins */
 
 		if(bSave){
 			if((pRec != NULL) && (pRec->uFlags & REC_DIRTY)){
-				bOkay = bOkay && _DasCredMngr_emit(pThis, pOut, pRec);
+				/* The store's line stands when what is held here is not
+				   proven, which stays in memory only */
+				if(_DasCredMngr_unproven(pThis, pRec)){
+					fputs(aLine, pOut);
+					if((uLen == 0)||(aLine[uLen - 1] != '\n')) fputc('\n', pOut);
+				}
+				else
+					bOkay = bOkay && _DasCredMngr_emit(pThis, pOut, pRec);
 				pRec->uFlags |= REC_SEEN;
 				++nWritten;
 				continue;
 			}
-			if((pRec == NULL) && (_DasCredMngr_findExact(
-				pThis, line.sServer, line.sRealm, line.sDataset, true) != NULL))
+			if((pRec == NULL) &&
+			   (_DasCredMngr_findExact(pThis, line.sServer, line.sRealm, true) != NULL))
 				continue;   /* removed here */
 		}
 
@@ -1456,6 +1569,12 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 		daslog_errorf("Error reading '%s'", sPath);
 		bOkay = false;
 	}
+	/* Said on a load only, a save follows one and would say it twice */
+	if((nOld > 0) && !bSave)
+		daslog_warnf("%s: %d line%s of credentials saved by das2C before 3.0.9 "
+			"%s not used.  Credentials are now kept by server and realm, not by "
+			"data source.  Log in again; the old lines can then be deleted from "
+			"the file.", sPath, nOld, (nOld == 1) ? "" : "s", (nOld == 1) ? "is" : "are");
 
 	size_t uN;
 	cred_rec* pRecs = _DasCredMngr_recs(pThis, &uN);
@@ -1463,7 +1582,8 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 	if(bSave){
 		for(size_t u = 0; u < uN; ++u){
 			cred_rec* p = pRecs + u;
-			if(_recLive(p) && (p->uFlags & REC_DIRTY) && !(p->uFlags & REC_SEEN)){
+			if(_recLive(p) && (p->uFlags & REC_DIRTY) && !(p->uFlags & REC_SEEN) &&
+			   !_DasCredMngr_unproven(pThis, p)){
 				bOkay = bOkay && _DasCredMngr_emit(pThis, pOut, p);
 				++nWritten;
 			}
@@ -1484,7 +1604,13 @@ static int _DasCredMngr_sync(DasCredMgr* pThis, bool bSave)
 			p->uFlags |= REC_REMOVED;
 		}
 		p->uFlags &= ~REC_SEEN;
-		if(bSave && bOkay) p->uFlags &= ~REC_DIRTY;
+		/* An unproven secret was not written, so it is still a change the
+		   store has not seen.  Were it marked clean, the next load would
+		   take it for a line another process had removed. */
+		/* What was written is the store's now.  Other programs will send it,
+		   so if it is refused later the mark has to reach them. */
+		if(bSave && bOkay && !(_recLive(p) && _DasCredMngr_unproven(pThis, p)))
+			p->uFlags &= ~(REC_DIRTY | REC_UNTRIED);
 	}
 	if(bOkay) nRet = bSave ? nWritten : nChanged;
 
@@ -1509,4 +1635,69 @@ int DasCredMgr_save(DasCredMgr* pThis)
 {
 	if(pThis == NULL){ daserrf(DASERR_CRED, "NULL credentials manager"); return -1; }
 	return _DasCredMngr_sync(pThis, true);
+}
+
+/* The other half of DasCredMgr_termPrompt(): a program that asks on the
+ * terminal owes the person a word on the terminal when what they typed
+ * goes to disk.  Cheap to call when there is nothing to do, so programs
+ * call it after every request, not only on the way out, see creds.h. */
+int DasCredMgr_termSave(DasCredMgr* pThis, const char* sProg)
+{
+	if(pThis == NULL){ daserrf(DASERR_CRED, "NULL credentials manager"); return -1; }
+	if(pThis->nStore == STORE_NONE) return 0;
+	if(sProg == NULL) sProg = "das2C";
+
+	/* What a save would change, and of that what is news to the person:
+	   credentials a server has taken.  A rejected mark or a removal is
+	   written without remark. */
+	size_t uN;
+	cred_rec* pRecs = _DasCredMngr_recs(pThis, &uN);
+	int nChanges = 0;
+	int nNews = 0;
+	for(size_t u = 0; u < uN; ++u){
+		cred_rec* p = pRecs + u;
+		if(!(p->uFlags & REC_DIRTY)) continue;
+		if(!_recLive(p)){ ++nChanges; continue; }
+		if(_DasCredMngr_unproven(pThis, p)) continue;
+		++nChanges;
+		if(!(p->uFlags & REC_UNTRIED) && _DasCredMngr_usable(pThis, p)){
+			p->uFlags |= REC_SEEN;   /* borrowed as "to be announced" */
+			++nNews;
+		}
+	}
+	if(nChanges == 0) return 0;
+
+	/* DasCredMgr_save() makes the file, not the directory it goes in.  On
+	   failure the marks must go, the next load would misread them. */
+	bool bOkay = (dasfs_mkdirsTo(pThis->sPath) == DAS_OKAY);
+	if(!bOkay){
+		for(size_t u = 0; u < uN; ++u) pRecs[u].uFlags &= ~REC_SEEN;
+		fprintf(stderr, "%s: credentials not saved, could not make the directory "
+		        "for %s\n", sProg, pThis->sPath);
+		return -1;
+	}
+
+	/* The save uses REC_SEEN itself and clears it, so the names are taken
+	   down first.  Few enough to say one per line. */
+	char aFor[8][DASCRED_REALM_SZ];
+	int nSay = 0;
+	for(size_t u = 0; u < uN; ++u){
+		cred_rec* p = pRecs + u;
+		if(!(p->uFlags & REC_SEEN)) continue;
+		p->uFlags &= ~REC_SEEN;
+		if(nSay < 8){
+			snprintf(aFor[nSay], DASCRED_REALM_SZ, "%s",
+			         (p->sRealm[0] != '\0') ? p->sRealm : p->sServer);
+			++nSay;
+		}
+	}
+
+	if(_DasCredMngr_sync(pThis, true) < 0){
+		fprintf(stderr, "%s: credentials not saved in %s\n", sProg, pThis->sPath);
+		return -1;
+	}
+	for(int i = 0; i < nSay; ++i)
+		fprintf(stderr, "%s: credentials for \"%s\" saved in %s\n", sProg, aFor[i],
+		        pThis->sPath);
+	return nNews;
 }

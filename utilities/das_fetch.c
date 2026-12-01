@@ -251,6 +251,11 @@ static void prnHelpMain(void)
 "   --no-cache\n"
 "      Do not read or write saved copies of catalog nodes.\n"
 "\n"
+"   --no-cred-save\n"
+"      Do not write to the saved credentials, see FILES.  A user name and\n"
+"      password typed at the prompt then last for this run only.  Saved\n"
+"      credentials are still read and used.\n"
+"\n"
 "   --timeout SECONDS\n"
 "      How long to wait for a connection to the data server, default 10.\n"
 "\n"
@@ -265,8 +270,13 @@ static void prnHelpMain(void)
 "      and --no-cache.\n"
 "\n"
 "   " HOME_VAR "/.das/" CRED_FILE "\n"
-"      Saved usernames and passwords.  When a server asks for a login,\n"
-"      these are tried before you are prompted.\n"
+"      Saved credentials: usernames and passwords.  When a server asks you\n"
+"      to log in these are tried before you are prompted.  What you type\n"
+"      at the prompt is added once the server has taken it, with a line on\n"
+"      standard error to say so, and is then used for every data source\n"
+"      that server keeps under the same realm.  Credentials the server\n"
+"      refuses are not saved.  The file is plain text that only you can\n"
+"      read.  See --no-cred-save.\n"
 "\n"
 "ENVIRONMENT\n"
 "   " SEED_ENV "\n"
@@ -382,9 +392,10 @@ static void prnHelpQuery(bool bData)
 		fputs(
 "   Run a query and write the server's reply to standard output unchanged,\n"
 "   so the output format is whatever the source produces.  Messages go to\n"
-"   standard error.  If the server asks for a login, the prompt is read\n"
-"   from the terminal, not standard input.  Exit code 0 means the whole\n"
-"   reply arrived.\n"
+"   standard error.  If the server asks you to log in, the prompt is read\n"
+"   from the terminal, not standard input, and credentials the server\n"
+"   takes are saved for next time, see FILES in '" PROG " -h'.  Exit code\n"
+"   0 means the whole reply arrived.\n"
 "\n", stdout);
 	else
 		fputs(
@@ -604,6 +615,18 @@ static bool secAlias(const char* s, das_srcsec* pSec)
 #define SHOW_ALL      ((1u << (DASSRCSEC_SIZE + 2)) - 1)
 static unsigned g_uShow = SHOW_ALL & ~((1u << DASSRCSEC_FORMAT) | SHOW_SOURCES);
 static int  g_nCols = 0;    /* terminal width, 0 when stdout is not a terminal */
+
+/* Credentials a server takes are written to the key file, --no-cred-save */
+static bool g_bSaveCreds = true;
+
+/* Save what servers have taken so far.  Called as soon as a server has
+ * answered, not only on the way out: a long reply may end with Ctrl-C or a
+ * closed pipe downstream, and by then the server took the login long ago.
+ * Does nothing when nothing is new. */
+static void saveCreds(DasCat* pCat)
+{
+	if(g_bSaveCreds && (pCat != NULL)) DasCredMgr_termSave(DasCat_credMgr(pCat), PROG);
+}
 
 /* Display width of UTF-8 text, code points not bytes.  Catalog text has no
  * double width characters in practice, so this is as far as it goes. */
@@ -1247,6 +1270,7 @@ static void explainUnresolved(
  * manager they borrow.  Returns its argument so exits read as one line. */
 static int finish(DasCat* pCat, int nRet)
 {
+	saveCreds(pCat);   /* a login taken on the way through the catalog */
 	del_DasCat(pCat);
 	return nRet;
 }
@@ -1262,6 +1286,10 @@ static int streamUrl(DasCat* pCat, const char* sUrl, float rTimeout)
 		sUrl, DasCat_agent(pCat), DasCat_credMgr(pCat), rTimeout
 	);
 	if(pRes == NULL) return RET_SERVER;   /* out of memory, already reported */
+
+	/* The headers are in.  Whether the server took a login or refused a
+	   saved one is known now, and the body may take a long while. */
+	saveCreds(pCat);
 
 	if(!DasHttpResp_isOk(pRes)){
 		int nCode = DasHttpResp_code(pRes);
@@ -1425,6 +1453,7 @@ int main(int argc, char** argv)
 		if(dasarg_isOpt(sArg, "-r", "--root", NULL)){ bRoot = true; continue; }
 		if(dasarg_isOpt(sArg, "-u", "--update", NULL)){ bUpdate = true; continue; }
 		if(dasarg_isOpt(sArg, NULL, "--no-cache", NULL)){ bNoCache = true; continue; }
+		if(dasarg_isOpt(sArg, NULL, "--no-cred-save", NULL)){ g_bSaveCreds = false; continue; }
 
 		/* Options with a value, given as -x V, --xx V or --xx=V */
 		const char* sVal = NULL;

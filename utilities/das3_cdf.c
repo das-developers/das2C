@@ -263,7 +263,12 @@ void prnHelp()
 "   -a FILE,--auth-toks=FILE\n"
 "                 Read saved server credentials from FILE.  Defaults to\n"
 "                 " HELP_USERDIR DASFS_SEPS CRED_FILE ", or the same file under DAS_USERDIR if that\n"
-"                 environment variable is set.\n"
+"                 environment variable is set.  A username and password typed\n"
+"                 at the prompt are added to it once the server has taken\n"
+"                 them, with a line on standard error to say so.\n"
+"\n"
+"   --no-cred-save\n"
+"                 Do not write to the saved server credentials.\n"
 "\n"
 "   -i URL,--input=URL\n"
 "                 Instead of reading from standard input, read from a given URL.\n"
@@ -406,6 +411,7 @@ typedef struct program_options{
 	bool bNoIstp;        /* Don't automatical add some ISTP metadata */
 	bool bKeepLower;     /* Keep lower-case properties in the global area */
 	bool bFilterVars;    /* Only works if a var-map file is present */
+	bool bNoSaveCreds;   /* Leave the saved server credentials as they are */
 	size_t uMemThreshold; 
 	char aTpltFile[256]; /* Template CDF */
 	char aMapFile[256];  /* Variable name mappings */
@@ -456,6 +462,10 @@ int parseArgs(int argc, char** argv, popts_t* pOpts)
 			}
 			if(dasarg_isOpt(argv[i], "-c", "--clean", NULL)){
 				pOpts->bCleanUp = true;
+				continue;
+			}
+			if(dasarg_isOpt(argv[i], NULL, "--no-cred-save", NULL)){
+				pOpts->bNoSaveCreds = true;
 				continue;
 			}
 			if(dasarg_isOpt(argv[i], "-n", "--no-istp", NULL)){
@@ -3775,6 +3785,11 @@ int main(int argc, char** argv)
 
 		/* Give it a connection time out of 6 seconds */
 		pRes = new_DasHttpResp_get(opts.aSource, "das3_cdf", pCreds, 6.0);
+
+		/* The request is answered, so a login the server took is saved now
+		   and not after the stream has been read, which can take a while */
+		if(!opts.bNoSaveCreds) DasCredMgr_termSave(pCreds, "das3_cdf");
+
 		if(!DasHttpResp_isOk(pRes)){
 			int nCode = DasHttpResp_code(pRes);
 			const char* sErr = DasHttpResp_error(pRes);

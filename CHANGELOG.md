@@ -8,7 +8,7 @@ if desired.
 Newest release first.
 
 
-## Unreleased
+## 3.0.9 - 2026-11-30
 
 ### Fixes
 
@@ -19,11 +19,44 @@ Newest release first.
 
 - Units: `degrees` and `degree` are read as `deg`.
 
+- Credentials are kept by server and realm, so one login serves every
+  source a server keeps under that realm.
+
+- A 401 (Unauthorized) after credentials are sent rejects them for the
+  whole realm.  A 403 (Forbidden) marks nothing.
+
+- Key file lines are `server|realm|scheme|key=value|...|[flags]secret`.
+  Older lines are kept and not used.
+
+- A password typed at the prompt is saved once a server has taken it.
+
+- Credential error messages name the item, the realm and the server.
+
 ### API
 
 - `dasrotsys_info()` describes the matrix and quaternion rotation layouts.
 
 - `DasUnits_isAngle()` says whether units measure an angle.
+
+- `DasCredMgr_addCred()`, `DasCredMgr_findCred()`, `init_DasCred()` and
+  `DasCred` have no dataset.
+
+- `dasfn_prompt` functions get the request URL, function args changed
+
+- NEW: `dascred_origin()` gives the server a URL's credentials are kept under.
+
+- NEW: `DASCRED_UNTRIED` flags a secret no server has taken yet.
+
+- NEW: `DasCredMgr_termSave()` saves what servers have taken and says so on
+  standard error.
+
+- RM: DasCred struct: sDataset and uDatasetSz removed along with the
+  DASCRED_DSET_SZ macro
+
+### Utilities
+
+- das_fetch, das3_info and das3_cdf save credentials once a server takes
+  them.  `--no-cred-save` turns that off.
 
 ### Build and test
 

@@ -85,10 +85,15 @@ void prnHelp()
 "   -l LEVEL     Log level, one of trace, debug, info, warning, error or\n"
 "                critical.  The default is warning.\n"
 "\n"
+"   --no-cred-save\n"
+"                Do not write to the saved credentials, see AUTHENTICATION.\n"
+"\n"
 "AUTHENTICATION\n"
-"   URLs that require a login prompt for a username and password.  Saved\n"
-"   credentials in " HELP_USERDIR DASFS_SEPS CRED_FILE " are tried first.  The environment\n"
-"   variable DAS_USERDIR replaces " HELP_USERDIR ".\n"
+"   URLs that require you to log in prompt for a username and password.\n"
+"   Saved credentials in " HELP_USERDIR DASFS_SEPS CRED_FILE " are tried first, and what\n"
+"   you type is added there once the server has taken it, with a line on\n"
+"   standard error to say so.  --no-cred-save turns the saving off.  The\n"
+"   environment variable DAS_USERDIR replaces " HELP_USERDIR ".\n"
 "\n"
 "EXAMPLES\n"
 "   Describe the Cassini/RPWS waveform example provided with the source:\n"
@@ -110,7 +115,7 @@ void prnHelp()
 
 /* ************************************************************************* */
 
-static DasIO* openInput(const char* sInput, float rTimeout)
+static DasIO* openInput(const char* sInput, float rTimeout, bool bSaveCreds)
 {
 	if((sInput == NULL)||(strcmp(sInput, "-") == 0))
 		return new_DasIO(PROG, new_DasXport_stdin(), NULL);
@@ -132,6 +137,10 @@ static DasIO* openInput(const char* sInput, float rTimeout)
 		del_DasCredMgr(pCreds);
 		return NULL;
 	}
+
+	/* The one request is answered, so what there is to know about a login
+	   is known: one the server took is saved, one it refused is marked */
+	if(bSaveCreds) DasCredMgr_termSave(pCreds, PROG);
 
 	if(!DasHttpResp_isOk(pRes)){
 		int nCode = DasHttpResp_code(pRes);
@@ -165,6 +174,7 @@ int main(int argc, char** argv)
 	const char* sInput = NULL;
 	bool  bQuiet   = false;
 	bool  bMemory  = false;
+	bool  bSaveCreds = true;
 	float rTimeout = 6.0;
 	int   nLogLvl  = DASLOG_WARN;
 
@@ -175,6 +185,7 @@ int main(int argc, char** argv)
 		}
 		else if(strcmp(argv[i], "-q") == 0) bQuiet  = true;
 		else if(strcmp(argv[i], "-m") == 0) bMemory = true;
+		else if(strcmp(argv[i], "--no-cred-save") == 0) bSaveCreds = false;
 		else if(strcmp(argv[i], "-t") == 0){
 			if(++i == argc){ fprintf(stderr, "ERROR: -t needs a value\n"); return PERR; }
 			rTimeout = (float)atof(argv[i]);
@@ -206,7 +217,7 @@ int main(int argc, char** argv)
 	else
 		daslib_init(argv[0], DASERRDISP_EXIT, nLogLvl, NULL);
 
-	DasIO* pIn = openInput(sInput, rTimeout);
+	DasIO* pIn = openInput(sInput, rTimeout, bSaveCreds);
 	if(pIn == NULL) return PERR;
 
 	DasIO_setModel(pIn, 3);   /* das2 streams are up-converted into das3 storage */

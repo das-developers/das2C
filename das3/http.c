@@ -263,8 +263,9 @@ bool _DasHttpResp_hop(
 	return bOk;
 }
 
-/* scheme://host[:port]path, the key logins are stored under */
-static void _http_server(const DasHttpResp* pRes, char* sBuf, size_t uLen)
+/* scheme://host[:port]path, what was asked for without its query, for
+   messages.  Logins are not held under this, see dascred_origin(). */
+static void _http_item(const DasHttpResp* pRes, char* sBuf, size_t uLen)
 {
 	size_t uPath = 0;
 	const char* pPath = DasUrlParts_get(&(pRes->parts), pRes->sUrl, DASURLPART_PATH, &uPath);
@@ -1347,8 +1348,9 @@ DasHttpResp* new_DasHttpResp_getEx(
 	char sAuth[DASCRED_AUTH_SZ] = {'\0'};  /* wiped on the way out */
 	int16_t nCred = 0;
 	int nHops = 0;
-	char sServer[_HTTP_SZ_HOST + 512];
-	char sDataset[256];
+	char sServer[DASCRED_SRV_SZ];      /* where logins are held, for messages */
+	char sItem[_HTTP_SZ_HOST + 512];
+	bool bRefused = false;
 	char sRealmHdr[512];
 	char sLoc[2048];
 	char sNext[2048];
@@ -1364,12 +1366,16 @@ DasHttpResp* new_DasHttpResp_getEx(
 			break;
 		}
 
-		_http_server(pRes, sServer, sizeof(sServer));
-		if(!_http_partCopy(pRes->sUrl, &(pRes->parts), DASURLPART_DATASET, sDataset, sizeof(sDataset)))
-			sDataset[0] = '\0';  /* too long to be a das2 dataset, no per-dataset login */
+		_http_item(pRes, sItem, sizeof(sItem));
+		if(!dascred_origin(pRes->sUrl, sServer, sizeof(sServer)))
+			snprintf(sServer, sizeof(sServer), "%s", pRes->sHost);
 
 		switch(pRes->nCode){
 		case HTTP_OK:
+			/* A login is sent only after a 401, so success with one means the
+			   server took it */
+			if((nCred > 0)&&(pMgr != NULL)) _DasCredMngr_authAccepted(pMgr, nCred);
+
 			/* The request is sent, what is left is a body to read.  Saying so
 			   lets new_DasIO() take its direction from the transport. */
 			pX->uFlags &= ~DASXPORT_WR;
@@ -1380,6 +1386,7 @@ DasHttpResp* new_DasHttpResp_getEx(
 		case HTTP_NotModified:
 			/* Only reachable when sReqHdrs carried a validator.  There is no
 			   body, so the connection goes now; the headers and code stay. */
+			if((nCred > 0)&&(pMgr != NULL)) _DasCredMngr_authAccepted(pMgr, nCred);
 			del_DasXport(pX);
 			pRes->bOk = true;
 			goto DONE;
@@ -1410,8 +1417,11 @@ DasHttpResp* new_DasHttpResp_getEx(
 			del_DasXport(pX);
 
 			/* A 401 after sending credentials means they were refused.  Only a
-			   401 says that; 403 and the rest say nothing about the password. */
-			if((nCred > 0)&&(pMgr != NULL)){
+			   401 says that; 403 and the rest say nothing about the password.
+			   The refusal covers the whole realm on this server, there is no
+			   narrower thing to mark. */
+			bRefused = (nCred > 0);
+			if(bRefused && (pMgr != NULL)){
 				_DasCredMngr_authFailed(pMgr, nCred,
 					"Credentials not accepted by remote server");
 			}
@@ -1419,15 +1429,15 @@ DasHttpResp* new_DasHttpResp_getEx(
 			/* Checked before the manager so no one is prompted for a login
 			   that would not be sent */
 			if(!pRes->bHttps){
-				_http_err(pRes, "Server %s asks for a login over plain http, "
-					"das2C sends logins only over https", sServer
+				_http_err(pRes, "%s asks for credentials over plain http, "
+					"das2C sends them only over https", sItem
 				);
 				goto DONE;
 			}
 
 			if(pMgr == NULL){
-				_http_err(pRes, "Auth required for dataset %s on server %s, but no "
-					"credentials manager was supplied.", sDataset, sServer
+				_http_err(pRes, "%s asks for credentials, but no credentials "
+					"manager was supplied.", sItem
 				);
 				goto DONE;
 			}
@@ -1443,14 +1453,38 @@ DasHttpResp* new_DasHttpResp_getEx(
 					}
 				}
 				nCred = _DasCredMngr_getHttpAuth(
-					pMgr, sServer, pRealm, sDataset, sAuth, sizeof(sAuth)
+					pMgr, pRes->sUrl, pRealm, sAuth, sizeof(sAuth)
 				);
 				if(nCred < 1){
-					_http_err(pRes, "Credentials manager did not supply an "
-						"authentication token for dataset %s on server %s%s", sDataset,
-						sServer, (DasCredMgr_prompt(pMgr, NULL) == NULL) ?
-						", and it has no prompt, see DasCredMgr_setPrompt()" : ""
-					);
+					const char* sRealm = (pRealm != NULL) ? pRealm : "";
+					if(bRefused)
+						_http_err(pRes, "%s refused the credentials held for realm "
+							"'%s' on %s (HTTP 401).  They are now marked rejected "
+							"and are not sent again until they are replaced", sItem,
+							sRealm, sServer
+						);
+					else{
+						/* One that was refused earlier, in this run or by another
+						   program, is the likelier reason by far for an unattended
+						   job to land here, and "none is held" would send its
+						   owner looking in the wrong place */
+						DasCred cred;
+						init_DasCred(&cred, NULL, 0, NULL, 0);
+						bool bDead = (DasCredMgr_findCred(pMgr, pRes->sUrl, pRealm, false, &cred)
+						              != DASCRED_NONE) && (cred.flags & DASCRED_REJECTED);
+						if(bDead)
+							_http_err(pRes, "%s asks for credentials for realm '%s'.  "
+								"Those held for %s were refused earlier and are not "
+								"sent again until they are replaced", sItem, sRealm, sServer
+							);
+						else
+							_http_err(pRes, "%s asks for credentials for realm '%s' and "
+								"none are held for %s%s", sItem, sRealm,
+								sServer, (DasCredMgr_prompt(pMgr, NULL) == NULL) ?
+								", and there is no prompt to ask for one, see "
+								"DasCredMgr_setPrompt()" : ""
+							);
+					}
 					goto DONE;
 				}
 			}
@@ -1458,8 +1492,10 @@ DasHttpResp* new_DasHttpResp_getEx(
 
 		case HTTP_Forbidden:
 			del_DasXport(pX);
-			_http_err(pRes, "Access to dataset '%s' on server '%s' was forbidden",
-				sDataset, sServer
+			/* Says nothing about the password, so nothing is marked */
+			_http_err(pRes, "Access to %s was forbidden (HTTP 403)%s", sItem,
+				(nCred > 0) ? ".  Credentials were sent and were not refused, it "
+				"is this item the server will not give that user" : ""
 			);
 			goto DONE;
 

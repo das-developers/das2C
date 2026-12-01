@@ -228,18 +228,18 @@ typedef struct das_httpresp_t DasHttpResp;
  * DasHttpResp_error() and DasHttpResp_code() to find out why.
  *
  * If the server asks for a login, the credentials manager is consulted.  A
- * login it already holds for the server is sent; otherwise it prompts, if it
- * was given a way to, and the request is tried again.  This repeats until
- * the server accepts a login or the manager has nothing more to offer.  A
- * login the server refuses is marked as rejected in the manager.  See
- * DasCredMgr.
+ * credential it already holds for the server and the realm is sent.  Otherwise,
+ * it prompts, if it was given a way to, and the request is tried again. This
+ * repeats until the server accepts a login or the manager has nothing more to
+ * offer (typically meaning the user canceled the interaction). A login the
+ * server refuses with a 401 is marked as rejected in the manager, for every
+ * end-point of that server and realm.  A 403 marks nothing in the credentials
+ * file. @see DasCredMgr.
  *
  * <b>das2.2 Note:</b> The das2.2 protocol lets a server require a different
  * login for each dataset it serves (das2.2 ICD, https://zenodo.org/records/3588535).
- * So when the query string carries a dataset= value, credentials are looked
- * up and saved under https://SERVER/path?dataset=DATASET rather than
- * https://SERVER/path.  This is part of the das2.2 interface, which das2C
- * supports alongside das3.
+ * Servers that do so give each such dataset its own realm, and logins are
+ * held by server and realm, so they are told apart that way.
  *
  * @param sUrl The location to connect to, sent as given.  No encoding is
  *             applied here, so reserved characters in parameter values must
