@@ -27,6 +27,7 @@
 #include <windows.h>
 #include <io.h>
 #define strcasecmp _stricmp
+#define strncasecmp _strnicmp
 #else
 #include <strings.h>
 #include <fcntl.h>
