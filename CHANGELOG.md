@@ -8,6 +8,14 @@ if desired.
 Newest release first.
 
 
+## Unreleased
+
+### Build
+
+- nmake builds on Windows report the source's `git describe` in
+  `daslib_version()`, as the other builds do.
+
+
 ## 3.0.9 - 2026-11-30
 
 ### Fixes

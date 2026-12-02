@@ -152,6 +152,26 @@ OPTFLAGS=/O2 /Z7
 CFLAGS=$(CFLAGS) /MD $(OPTFLAGS) /DWISDOM_FILE=C:/ProgramData/fftw3/wisdom.dat \
  $(DFT_DEFS) /I . /I $(LIBRARY_INC)
 
+# The source's git description for daslib_version(), as in Linux.mak.  Asked
+# only when this directory is the top of its own repository (show-cdup prints
+# nothing), so a copy of the sources inside some other checkout does not
+# report that project's commit.  nmake can't put a command's output in a
+# macro, so it is written as a macro definition to $(BD)\git_desc and
+# included.  That file is replaced only when the description changes: a
+# commit rebuilds util.obj, a plain rebuild does not.  Without git, ver_p.h
+# answers instead.  Every object gets the define, only util.c reads it.
+!if [if not exist $(BD) mkdir $(BD)]
+!endif
+!if [(git rev-parse --show-cdup 2>nul | findstr . >nul || for /f %d in ('git describe --tags --always --dirty 2^>nul') do @echo GIT_DESC=%d) > $(BD)\git_desc.tmp]
+!endif
+!if [fc $(BD)\git_desc.tmp $(BD)\git_desc >nul 2>nul || copy /y $(BD)\git_desc.tmp $(BD)\git_desc >nul]
+!endif
+!include $(BD)\git_desc
+
+!if "$(GIT_DESC)"!=""
+CFLAGS=$(CFLAGS) /DDAS_GIT_DESC=\"$(GIT_DESC)\"
+!endif
+
 # The utilities see the library through das3.dll
 UCFLAGS=$(CFLAGS) /DDAS_USE_DLL
 
@@ -295,6 +315,9 @@ $(BD)\$(TARG).dll:$(DLL_OBJS)
 # when any header changes.  Programs are compiled and linked in one step, so
 # they rebuild along with the library.
 $(STATIC_OBJS) $(DLL_OBJS) $(BD)\cdfmodel.obj: $(SD)\*.h
+
+# See GIT_DESC above
+$(LD)\util.obj $(DD)\util.obj: $(BD)\git_desc
 
 $(UTIL_PROGS): $(BD)\$(TARG).dll
 $(TEST_PROGS): $(BD)\lib$(TARG).lib
