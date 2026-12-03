@@ -10,6 +10,23 @@ Newest release first.
 
 ## Unreleased
 
+### Behavior
+
+- Units: parenthesized groups are read, with an exponent if given, so
+  `(V/m)^2/Hz` is `V**2 m**-2 Hz**-1`.  A `/` inside a group ends at its
+  closing parenthesis.  `sqrt(X)` is read as `(X)^1/2`.  Unbalanced
+  parentheses, formerly ignored, are now a parse failure.
+
+### Utilities
+
+- `das3_from_cdf`, `das2_from_cdf`: UNITS written with IDL superscript markup
+  (`cm!E-2!Ns!E-1!N`) are converted instead of being sent as dimensionless.
+  `None` and `dimensionless` join the placeholder strings, and leading pad
+  on UNITS and DICT_KEY is dropped.
+
+- `das3_from_cdf`, `das2_from_cdf`: up to 48 variables may be named in one
+  request, was 32.  Housekeeping files run past the old limit.
+
 ### Build
 
 - nmake builds on Windows report the source's `git describe` in

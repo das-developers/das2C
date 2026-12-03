@@ -438,6 +438,47 @@ int main(int argc, char** argv) {
 		if(nBad > 0) return 15;
 	}
 
+	/* Test 39: parenthesized groups.  A group takes an exponent, and a '/'
+	   inside one stops at its closing parenthesis.  At the top level the flat
+	   rule still holds, everything after the first '/' is in the denominator. */
+	{
+		struct { const char* sIn; const char* sExpect; } aChk[] = {
+			{"(V/m)^2/Hz",        "V**2 m**-2 Hz**-1"},
+			{"(V/m)**2 Hz**-1",   "V**2 m**-2 Hz**-1"},
+			{"kg/(m s**2)",       "kg m**-1 s**-2"},
+			{"(kg/m) s",          "kg m**-1 s"},
+			{"kg/(m/s)",          "kg m**-1 s"},
+			{"((V/m)^2)^1/2",     "V m**-1"},
+			{"nT/sqrt(Hz)",       "nT Hz**-1/2"},
+			{"(nT)",              "nT"},
+			{"(V/m)^0",           ""},
+		};
+		const char* aBad[] = {"(V/m", "V/m)", "(V/m)^", "(V/m)^x", "(((((m)))))"};
+
+		int nBad = 0;
+		for(size_t u = 0; u < sizeof(aChk)/sizeof(aChk[0]); ++u){
+			DasUnits got = DasUnits_fromStr(aChk[u].sIn);
+			DasUnits expect = DasUnits_fromStr(aChk[u].sExpect);
+			if((got == NULL)||(got != expect)){
+				printf("ERROR: Test 39 Failed, '%s' gave '%s', expected '%s'\n",
+					aChk[u].sIn, got ? got : "(null)", expect ? expect : "(null)"
+				);
+				++nBad;
+			}
+		}
+		/* These log a warning each, that is the expected output */
+		for(size_t u = 0; u < sizeof(aBad)/sizeof(aBad[0]); ++u){
+			DasUnits got = DasUnits_fromStr(aBad[u]);
+			if(got != NULL){
+				printf("ERROR: Test 39 Failed, '%s' gave '%s', expected a parse failure\n",
+					aBad[u], got
+				);
+				++nBad;
+			}
+		}
+		if(nBad > 0) return 15;
+	}
+
 	/* DasTime_isInRange() takes the time tested first, then the range.  All three are
 	   DasTime*, so a call left in the old (begin, end, test) order would
 	   compile; these four answers would not all survive it. */

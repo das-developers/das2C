@@ -341,8 +341,10 @@ bool DasUnits_isTimePoint(DasUnits unit){
  * legal / terminator is itself
  * legal space terminator is null or non punctuation or non numbers
  * 
- * Parenthesis are explicitly not supported, if you want to do that it's
- * time to chuck this ad-hoc code and use a real lexer -cwp
+ * The state machine itself is flat and knows nothing of parenthesis.  Groups
+ * such as (V/m)^2 are peeled off by a layer in front of it, see
+ * _Units_grpToComponents().  Anything fancier than that and it's time to
+ * chuck this ad-hoc code and use a real lexer -cwp
  */
 
 /* Note on arrays of base units.  */
@@ -405,8 +407,6 @@ static bool _Units_reducedEqual(
 static bool _Units_isSepByte(char c, char n){
 	if( c == '\0') return true;           /* True if end of string */
 	if(isspace(c)) return true;           /* True if whitespace */
-	if(c == '(' || c == ')') return true; /* Parens ignored since '/' flips 
-													   * meaning of all following exponents*/
 	return (c == '/')&&(! isdigit(n)); /* not true if in an exponent like r^1/2 */
 }
 
@@ -631,13 +631,16 @@ static int _Units_adjacentNames(const void* vpUnit1, const void* vpUnit2)
  *  NAME or EXP -> SEP
  *    Take the saved component name and exponent string and finalize it, starting
  *		a new component.
- * 
- * 
- * 
+ *
+ * pFlip carries the "a '/' has been seen" state in and out, 1 before and -1
+ * after, so that a string cut into runs at its parenthesis parses the same as
+ * one that wasn't.  nOff is where sUnits starts in the string the caller was
+ * given, for error messages.
  */
 
-static int _Units_strToComponents(
-	const char* sUnits, struct base_unit* pComp, int nMaxComp, char* sErr
+static int _Units_flatToComponents(
+	const char* sUnits, struct base_unit* pComp, int nMaxComp, char* sErr,
+	int* pFlip, int nOff
 ){
 
 	memset(pComp, 0, sizeof(struct base_unit));
@@ -690,9 +693,9 @@ static int _Units_strToComponents(
 	int iComp = 0, iName = 0, iPower = 0;
 	int nOldState = _STATE_SEP;
 	int nCurState = _STATE_INVALID;
-	int nPwrFlip = 1;
+	int nPwrFlip = *pFlip;
 	bool bError = true;
-	
+
 	do{
 		/* 1. Determine the current parsing state based off the next character
 		 *    assume state is unchanged unless proven otherwise */
@@ -735,7 +738,7 @@ static int _Units_strToComponents(
 		}
 		
 		if(bError){
-			int iByte = aSrc[pRead - sBuf] + 1;
+			int iByte = aSrc[pRead - sBuf] + 1 + nOff;
 			if(*pRead == '\0')
 				_units_err(sErr, "ends after the exponent operator");
 			else if(isprint((unsigned char)*pRead))
@@ -801,10 +804,169 @@ static int _Units_strToComponents(
 		nOldState = nCurState;
 		++pRead;
 		++pAhead;
-		
+
 	} while( true );
-	
+
+	*pFlip = nPwrFlip;
 	return iComp;
+}
+
+/* ************************************************************************** */
+/* Parenthesized groups
+ *
+ * Groups are peeled off here and the runs between them handed to the flat
+ * parser above.  A group may carry an exponent, as in (V/m)^2, and a '/'
+ * inside one stops at its closing parenthesis.  Outside a group the flat rule
+ * holds: after the first '/' everything that follows is in the denominator,
+ * groups included, so kg/(m s) and kg/m s are the same thing.
+ *
+ * sqrt(X) is read as (X)^1/2.  It is the only function taken, and only
+ * because noise floors are so often written nT/sqrt(Hz).
+ */
+#define _UNITS_MAX_NEST 4
+
+static bool _Units_append(
+	struct base_unit* pComp, int* pLen, int nMaxComp, const struct base_unit* pAdd,
+	int nAdd, char* sErr
+){
+	if(*pLen + nAdd > nMaxComp){
+		_units_err(sErr, "more than %d components", nMaxComp);
+		return false;
+	}
+	*pLen += _Units_copy(pComp + *pLen, pAdd, nAdd);
+	return true;
+}
+
+static int _Units_grpToComponents(
+	const char* sUnits, struct base_unit* pComp, int nMaxComp, char* sErr,
+	int nOff, int nDepth
+){
+	size_t uLen = strlen(sUnits);     /* Caller made sure it fits in sSub */
+	char sSub[_UNITS_STR_SZ] = {'\0'};
+	struct base_unit aSub[_MAX_NUM_COMP];
+	int nComp = 0, nSub = 0, nFlip = 1;
+	size_t u = 0;
+
+	while(u < uLen){
+
+		/* 1. The flat run up to the next group, if there is one */
+		size_t uOpen = u;
+		while((uOpen < uLen)&&(sUnits[uOpen] != '(')){
+			if(sUnits[uOpen] == ')'){
+				_units_err(sErr, "unmatched ')' at byte %d", nOff + (int)uOpen + 1);
+				return -1;
+			}
+			++uOpen;
+		}
+
+		size_t uRun = uOpen - u;
+		bool bSqrt = false;
+		if((uOpen < uLen)&&(uRun >= 4)&&(strncmp(sUnits + uOpen - 4, "sqrt", 4) == 0)&&
+		   ((uRun == 4)||(! _Units_isNameByte(sUnits[uOpen - 5], sUnits[uOpen - 4])))){
+			bSqrt = true;
+			uRun -= 4;
+		}
+
+		if(uRun > 0){
+			memcpy(sSub, sUnits + u, uRun);
+			sSub[uRun] = '\0';
+			nSub = _Units_flatToComponents(sSub, aSub, _MAX_NUM_COMP, sErr, &nFlip, nOff + (int)u);
+			if(nSub < 0) return -1;
+			if(! _Units_append(pComp, &nComp, nMaxComp, aSub, nSub, sErr)) return -1;
+		}
+		if(uOpen == uLen) break;
+
+		/* 2. The extent of the group */
+		size_t uClose = uOpen + 1;
+		int nOpen = 1;
+		for(; uClose < uLen; ++uClose){
+			if(sUnits[uClose] == '(') ++nOpen;
+			else if((sUnits[uClose] == ')')&&(--nOpen == 0)) break;
+		}
+		if(uClose == uLen){
+			_units_err(sErr, "unmatched '(' at byte %d", nOff + (int)uOpen + 1);
+			return -1;
+		}
+		if(nDepth >= _UNITS_MAX_NEST){
+			_units_err(sErr, "parentheses nested more than %d deep", _UNITS_MAX_NEST);
+			return -1;
+		}
+
+		/* 3. Its exponent, held in a component so the usual checks apply */
+		struct base_unit grp;
+		memset(&grp, 0, sizeof(struct base_unit));
+		strcpy(grp.sName, "(...)");
+
+		size_t uNext = uClose + 1;
+		size_t uOp = 0;
+		if(sUnits[uNext] == '^') uOp = 1;
+		else if((sUnits[uNext] == '*')&&(sUnits[uNext + 1] == '*')) uOp = 2;
+
+		if(uOp > 0){
+			uNext += uOp;
+			int iPower = 0;
+			while((sUnits[uNext] != '\0')&&
+			      _Units_isExpByte(sUnits[uNext], sUnits[uNext + 1])){
+				if(! _Units_setExpByte(sErr, &grp, iPower, sUnits[uNext])) return -1;
+				++iPower;
+				++uNext;
+			}
+			if(iPower == 0){
+				_units_err(sErr, "no exponent after the operator at byte %d",
+				           nOff + (int)uNext);
+				return -1;
+			}
+		}
+		if(! _Units_finishComp(sErr, &grp, 1)) return -1;
+		if(bSqrt){
+			grp.nExpDenom *= 2;
+			_Units_reduceExp(&grp);
+		}
+
+		/* 4. The inside, then spread the exponent over what was found.  Both
+		 *    factors are within _UNITS_MAX_POW so the products can't overflow. */
+		memcpy(sSub, sUnits + uOpen + 1, uClose - uOpen - 1);
+		sSub[uClose - uOpen - 1] = '\0';
+		nSub = _Units_grpToComponents(
+			sSub, aSub, _MAX_NUM_COMP, sErr, nOff + (int)uOpen + 1, nDepth + 1
+		);
+		if(nSub < 0) return -1;
+
+		for(int i = 0; i < nSub; ++i){
+			aSub[i].nExpNum *= grp.nExpNum * nFlip;
+			aSub[i].nExpDenom *= grp.nExpDenom;
+			if(! _Units_powInRange(aSub + i, sErr)) return -1;
+			_Units_reduceExp(aSub + i);
+		}
+		if(grp.nExpNum == 0) nSub = 0;      /* (anything)**0 is 1 */
+
+		if(! _Units_append(pComp, &nComp, nMaxComp, aSub, nSub, sErr)) return -1;
+		u = uNext;
+	}
+
+	return nComp;
+}
+
+static int _Units_strToComponents(
+	const char* sUnits, struct base_unit* pComp, int nMaxComp, char* sErr
+){
+	if(sUnits == NULL){
+		_units_err(sErr, "no units string");
+		return -1;
+	}
+
+	/* Every registered units string takes this path, groups only ever come
+	 * from outside */
+	if(strpbrk(sUnits, "()") == NULL){
+		int nFlip = 1;
+		return _Units_flatToComponents(sUnits, pComp, nMaxComp, sErr, &nFlip, 0);
+	}
+
+	if(strlen(sUnits) >= _UNITS_STR_SZ){
+		_units_err(sErr, "longer than %d bytes", _UNITS_STR_SZ - 1);
+		return -1;
+	}
+	return _Units_grpToComponents(sUnits, pComp, nMaxComp, sErr, 0, 0);
 }
 
 /* Print a single base unit and it's power to a string buffer, returns number

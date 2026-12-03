@@ -629,6 +629,9 @@ static int _inventory(cdf_file_t* pFile)
 		cdf_varAttrStr(pFile->id, iVar, "DELTA_PLUS_VAR",  pV->sDeltaPlus,  CVAR_NAME_SZ);
 		cdf_varAttrStr(pFile->id, iVar, "DELTA_MINUS_VAR", pV->sDeltaMinus, CVAR_NAME_SZ);
 		cdf_varAttrStr(pFile->id, iVar, "DICT_KEY",        pV->sDictKey,    sizeof(pV->sDictKey));
+		/* Its class becomes physDim, an identifier, so pad at either end has to go */
+		for(long j = (long)strlen(pV->sDictKey) - 1; (j >= 0)&&(pV->sDictKey[j] == ' '); --j) pV->sDictKey[j] = '\0';
+		memmove(pV->sDictKey, pV->sDictKey + strspn(pV->sDictKey, " "), strlen(pV->sDictKey + strspn(pV->sDictKey, " ")) + 1);
 		/* das3_cdf writes plotGroup only for datasets in a group; a lone " "
 		   is how CDF spells an empty string, so pad never names a group */
 		cdf_varAttrStr(pFile->id, iVar, "plotGroup",       pV->sPlotGroup,  sizeof(pV->sPlotGroup));
@@ -2001,6 +2004,33 @@ const uint8_t* cdf_varFill(cdf_file_t* pFile, const cdf_var_t* pV, uint8_t* pBuf
 	return (const uint8_t*)dasvt_fill(cdf_valType(pV->nType));
 }
 
+/* UNITS written with IDL text markup, 'cm!E-2!Ns!E-1!N', are common in
+   particle CDFs.  Rewrite the superscripts as exponents.  Each !N ends a
+   component, the files don't put a space there.  Returns false for markup
+   with no units meaning (subscripts, fonts) or if the result won't fit. */
+static bool _idlToUnits(const char* sIn, char* sOut, size_t uOut)
+{
+	size_t uLen = 0;
+	for(const char* p = sIn; *p != '\0'; ++p){
+		char sChar[2] = {*p, '\0'};
+		const char* sAdd = sChar;
+		if(*p == '!'){
+			switch(p[1]){
+			case 'E': case 'e': case 'U': case 'u': sAdd = "**"; break;
+			case 'N': case 'n': sAdd = " "; break;
+			default: return false;
+			}
+			++p;
+		}
+		size_t uAdd = strlen(sAdd);
+		if(uLen + uAdd >= uOut) return false;
+		memcpy(sOut + uLen, sAdd, uAdd);
+		uLen += uAdd;
+	}
+	sOut[uLen] = '\0';
+	return true;
+}
+
 /* Units for a variable.  Time bases are TT2000; empty and placeholder
    strings are dimensionless; anything the parser rejects is logged and
    made dimensionless rather than stopping the stream. */
@@ -2008,11 +2038,20 @@ DasUnits cdf_varUnits(const cdf_var_t* pV)
 {
 	if(cdf_isTimeType(pV->nType)) return DASUNITS_TT2000;
 	const char* s = pV->sUnits;
-	if((s[0] == '\0')||(strcmp(s, "null") == 0)||(strcmp(s, "<<TBD>>") == 0)||(strcmp(s, "e") == 0))
-		return DASUNITS_DIMENSIONLESS;
+	while(*s == ' ') ++s;      /* Trailing pad was dropped when UNITS was read */
+
+	static const char* asNone[] = {"null", "none", "<<TBD>>", "e", "dimensionless", NULL};
+	if(s[0] == '\0') return DASUNITS_DIMENSIONLESS;
+	for(int i = 0; asNone[i] != NULL; ++i)
+		if(strcasecmp(s, asNone[i]) == 0) return DASUNITS_DIMENSIONLESS;
+
+	char sBuf[2*sizeof(pV->sUnits)];
+	if((strchr(s, '!') != NULL)&&_idlToUnits(s, sBuf, sizeof(sBuf))) s = sBuf;
+
 	DasUnits units = DasUnits_fromStr(s);
 	if(units == NULL){
-		daslog_warnf("Units '%s' on %s could not be parsed, sent as dimensionless", s, pV->sName);
+		daslog_warnf("Units '%s' on %s could not be parsed, sent as dimensionless",
+		             pV->sUnits, pV->sName);
 		return DASUNITS_DIMENSIONLESS;
 	}
 	return units;

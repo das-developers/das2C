@@ -33,7 +33,7 @@
 /* Exit code shared by the from_cdf programs */
 #define PERR (DASERR_MAX + 10)
 
-#define MAX_DATA_VARS 32     /* variables selectable on one command line */
+#define MAX_DATA_VARS 48     /* variables selectable on one command line */
 
 /* ************************************************************************* */
 /* CDF status handling, requires a local nCdfStatus.  Errors are logged,
