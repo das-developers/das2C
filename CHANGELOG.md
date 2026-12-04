@@ -21,11 +21,16 @@ Newest release first.
 
 - `das3_from_cdf`, `das2_from_cdf`: UNITS written with IDL superscript markup
   (`cm!E-2!Ns!E-1!N`) are converted instead of being sent as dimensionless.
-  `None` and `dimensionless` join the placeholder strings, and leading pad
-  on UNITS and DICT_KEY is dropped.
+  `None` and `dimensionless` join the placeholder strings
 
 - `das3_from_cdf`, `das2_from_cdf`: up to 48 variables may be named in one
   request, was 32.  Housekeeping files run past the old limit.
+
+- `das2_from_cdf`: new options to average over a dimension reducing the
+  dataset rank.  
+
+- `das2_from_cdf`: `<yscan>` yTags are sent in ascending order whatever the
+  order of the DEPEND_1 table.
 
 ### Build
 

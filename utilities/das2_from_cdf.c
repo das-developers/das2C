@@ -51,6 +51,7 @@
 #include <stdarg.h>
 #include <inttypes.h>
 #include <ctype.h>
+#include <math.h>
 
 #define PROG "das2_from_cdf"
 
@@ -146,12 +147,18 @@ void prnHelp()
 "        VAR.COMPONENT to get the <yscan> form for a single component\n"
 "        instead.\n"
 "\n"
+"      * Variables with two or more extra dimensions, particle fluxes by\n"
+"        energy and look direction for example, fit only after -A or -S\n"
+"        has removed all but one.  Remove them all and a <y> plane is sent.\n"
+"\n"
 "   Anything else is refused with a message naming the obstacle: more than\n"
-"   one extra dimension, a DEPEND_1 table that varies by record, a vector\n"
-"   over a dimension that is not a time offset, text values.  Uncertainty\n"
-"   variables (DELTA_PLUS_VAR, DELTA_MINUS_VAR) have no das2 spelling and\n"
-"   are not sent.  Times are sent as double precision microseconds since\n"
-"   2000-01-01, data values as little endian reals of the source width.\n"
+"   one extra dimension left, a DEPEND_1 table that varies by record, a\n"
+"   vector over a dimension that is not a time offset, text values.\n"
+"   Uncertainty variables (DELTA_PLUS_VAR, DELTA_MINUS_VAR) have no das2\n"
+"   spelling and are not sent.  Times are sent as double precision\n"
+"   microseconds since 2000-01-01, data values as little endian reals of\n"
+"   the source width.  yTags are sent in ascending order whatever the\n"
+"   order of the table in the file.\n"
 "\n"
 "   Metadata\n"
 "\n"
@@ -189,10 +196,25 @@ void prnHelp()
 "                 verbosity.  All log messages go to the standard error\n"
 "                 channel.  Defaults to 'info'.\n"
 "\n"
-"   -c MAP,--coord=time:VAR\n"
-"                 Name the variable inside each file that carries time,\n"
-"                 overriding the built-in ISTP detection.  Needed for files\n"
-"                 with no DEPEND_0 attributes, for example -c time:Timestamp.\n"
+"   -A COORD[,COORD ...],--average=COORD[,COORD ...]\n"
+"                 Average over a coordinate, removing it.  COORD is the name\n"
+"                 of a DEPEND_N variable, or a name given to one with -c.\n"
+"                 Fill values are left out of the mean and a result with\n"
+"                 nothing to average is fill.  Variables that do not depend\n"
+"                 on COORD are sent as they are.\n"
+"\n"
+"   -S COORD[,COORD ...],--sum=COORD[,COORD ...]\n"
+"                 As -A, but total the values instead.  Fill adds nothing,\n"
+"                 so a total over a partly filled coordinate runs low.  -A\n"
+"                 and -S are not combined in one run.\n"
+"\n"
+"   -c MAP,--coord=NAME:VAR[,NAME:VAR ...]\n"
+"                 Name coordinate variables.  The name 'time' sets the\n"
+"                 variable inside each file that carries time, overriding\n"
+"                 the built-in ISTP detection.  Needed for files with no\n"
+"                 DEPEND_0 attributes, for example -c time:Timestamp.  Any\n"
+"                 other NAME is a short name -A and -S can use in place of\n"
+"                 VAR.\n"
 "\n"
 "   -d VARS,--def-vars=VAR1[,VAR2 ...]\n"
 "                 The data variables to stream when none are named on the\n"
@@ -208,15 +230,16 @@ void prnHelp()
 "                 file.\n"
 "\n"
 "   -p MAP,--prop-map=CDF_ATTR:DAS_PROP[,CDF_ATTR:DAS_PROP ...]\n"
-"                 Extend the metadata table above.  Each entry names a CDF\n"
+"                 Extend the metadata table above.  Each entry selects a CDF\n"
 "                 attribute and the das property it should become.  This is\n"
 "                 the same option das3_from_cdf and das3_cdf take.\n"
 "\n"
 "   -V,--vars     List the variables and components of the first matching\n"
 "                 file that can be named as VAR, one line each with a short\n"
-"                 description from the file, and exit.  Variables das2\n"
-"                 cannot carry are listed apart.  The quick way to build an\n"
-"                 invocation; -n is the full diagnostic.\n"
+"                 description from the file, and exit.  Variables with too\n"
+"                 many coordinates for das2 are listed apart; -n picks the\n"
+"                 coordinates -A or -S could remove.  The quick way to build\n"
+"                 an invocation; -n is the full diagnostic.\n"
 "\n");
 
 	printf(
@@ -236,6 +259,13 @@ void prnHelp()
 "\n"
 "      " PROG " '/data/ts2/$Y/$m/$d/ts2_l2_mag_bdc-16sps_$Y$m$d_v$v.cdf' \\\n"
 "         2026-06-03 2026-06-04 ts2_l2_mag_16sps_tss_deltab | das2_ascii -r 4\n"
+"\n"
+"   4. Electron energy flux by energy and anode angle, averaged over the\n"
+"      anodes to give an omnidirectional energy spectrogram:\n"
+"\n"
+"      " PROG " -c angle:ts2_l2_ace_TSCS_anode_angle -A angle \\\n"
+"         '/data/ts2/$Y/$m/$d/ts2_l2_ace_def_$Y$m$d_v$v.cdf' \\\n"
+"         2026-06-03 2026-06-04 ts2_l2_ace_def\n"
 "\n");
 
 	printf(
@@ -245,7 +275,12 @@ void prnHelp()
 "     calibration tables and other constants.\n"
 "   * CDF_EPOCH16 time variables are not supported and are skipped.\n"
 "   * One packet type per stream.  Variables on different time bases or\n"
-"     with different DEPEND chains cannot be sent together.\n"
+"     with different DEPEND chains cannot be sent together, even when -A\n"
+"     or -S leaves them the same shape.\n"
+"   * -A and -S weigh every value alike.  A coordinate's bin widths, and\n"
+"     the solid angle of a look direction, are not taken into account.\n"
+"   * There is no slicer, a single position on a coordinate can not be\n"
+"     picked out.\n"
 "   * There is no per-variable override yet.  A map file for renaming,\n"
 "     dropping and placing variables is planned.\n"
 "\n");
@@ -269,7 +304,9 @@ typedef struct program_options {
 	char aLevel[32];
 	char aDefVars[1024];   /* --def-vars, comma separated */
 	char aPropMap[512];    /* --prop-map, "FROM:TO,FROM:TO" */
-	char aCoordMap[512];   /* --coord, "time:VAR" */
+	char aCoordMap[512];   /* --coord, "NAME:VAR,NAME:VAR" */
+	char aAverage[512];    /* --average, comma separated coordinates */
+	char aSum[512];        /* --sum, the same */
 	bool bNoOp;
 	bool bVars;            /* -V: list the variables a user can name, then exit */
 	const char* sPattern;  /* file name or URI pattern, points into argv */
@@ -347,6 +384,14 @@ int parseArgs(int argc, char** argv, popts_t* pOpts)
 			))
 				continue;
 			if(dasarg_getOptVal(
+				argv, argc, "-A", "--average=", &i, pOpts->aAverage, DAS_FIELD_SZ(popts_t, aAverage)
+			))
+				continue;
+			if(dasarg_getOptVal(
+				argv, argc, "-S", "--sum=", &i, pOpts->aSum, DAS_FIELD_SZ(popts_t, aSum)
+			))
+				continue;
+			if(dasarg_getOptVal(
 				argv, argc, "-l", "--log=", &i, pOpts->aLevel, DAS_FIELD_SZ(popts_t, aLevel)
 			))
 				continue;
@@ -372,6 +417,10 @@ int parseArgs(int argc, char** argv, popts_t* pOpts)
 
 	if(nPos < 1)
 		return _argError("Expected PATTERN BEGIN END, use -h for help");
+
+	/* With fill left out the two do not commute, so a mix has no one answer */
+	if((pOpts->aAverage[0] != '\0')&&(pOpts->aSum[0] != '\0'))
+		return _argError("-A and -S can not be combined in one run");
 
 	/* The diagnostics can inspect a lone file without a time range, in
 	   which case the positionals after PATTERN are all VARs.  A pattern has
@@ -517,6 +566,11 @@ typedef struct var_src {
 	long       aCount[CDF_MAX_DIMS];
 	double     rFill;              /* the file's fill, replaced on the way out */
 	DasPlane* aPlanes[MAX_COMPS]; /* owned by the packet descriptor */
+
+	/* Set when a record's elements are reduced or reordered on the way out:
+	   the output item of each, in the row major order of the read window */
+	long       nElems;
+	long*      pBin;
 } var_src_t;
 
 typedef struct pkt_layout {
@@ -533,9 +587,64 @@ typedef struct pkt_layout {
 	int        iItemDim;             /* CDF dim of the second index on the data vars */
 	bool       bTimeOffset;          /* the table is a time offset of the record time */
 	double*    pOffSec;              /* nItems offsets in seconds, unroll only */
+
+	/* -A and -S: one record's accumulators, an entry per output item */
+	bool       bSum;
+	double*    pSum;
+	long*      pCnt;
 } pkt_layout_t;
 
 static pkt_layout_t g_layout;
+
+/* The coordinates -A or -S removes, as CDF variable names */
+#define MAX_REDUCE 8
+
+typedef struct reduce {
+	char asCoord[MAX_REDUCE][CVAR_NAME_SZ];
+	int  nCoords;
+	bool bSum;
+} reduce_t;
+
+/* Split the -A or -S list.  A name -c gave to a variable is replaced by the
+   variable, anything else is taken as a variable name. */
+static int _parseReduce(const popts_t* pOpts, reduce_t* pRed)
+{
+	memset(pRed, 0, sizeof(reduce_t));
+	pRed->bSum = (pOpts->aSum[0] != '\0');
+	const char* p = pRed->bSum ? pOpts->aSum : pOpts->aAverage;
+	while(*p != '\0'){
+		size_t n = strcspn(p, ",");
+		if(n > 0){
+			if((pRed->nCoords >= MAX_REDUCE)||(n >= CVAR_NAME_SZ))
+				return daserrf(PERR, "-%c takes up to %d coordinate names", pRed->bSum ? 'S' : 'A', MAX_REDUCE);
+			char* sCoord = pRed->asCoord[pRed->nCoords++];
+			strncpy(sCoord, p, n);
+			const char* pMap = pOpts->aCoordMap;
+			while(*pMap != '\0'){
+				size_t nEnt = strcspn(pMap, ",");
+				if((nEnt > n + 1)&&(pMap[n] == ':')&&(strncmp(pMap, p, n) == 0)){
+					size_t nVar = nEnt - n - 1;
+					if(nVar >= CVAR_NAME_SZ) nVar = CVAR_NAME_SZ - 1;
+					memset(sCoord, 0, CVAR_NAME_SZ);
+					strncpy(sCoord, pMap + n + 1, nVar);
+					break;
+				}
+				pMap += nEnt;
+				if(*pMap == ',') ++pMap;
+			}
+		}
+		p += n;
+		if(*p == ',') ++p;
+	}
+	return DAS_OKAY;
+}
+
+static bool _isReduced(const reduce_t* pRed, const char* sCoord)
+{
+	for(int i = 0; i < pRed->nCoords; ++i)
+		if(strcmp(pRed->asCoord[i], sCoord) == 0) return true;
+	return false;
+}
 
 /* The dimension name a member streams under: the variable name less the
    dataset's common prefix, as das3_from_cdf does it */
@@ -649,17 +758,73 @@ static void _addPlaneProps(cdf_file_t* pFile, const cdf_var_t* pV, DasPlane* pPl
 	}
 }
 
-/* The second index of a rank 2 dataset: which CDF dim it is on the first
-   member and which variable holds its values (-1 for none) */
-static int _secondIndex(cdf_file_t* pFile, const cdf_var_t* pFirst, int* pDim)
+/* The second index of a rank 2 dataset: which CDF dim it is on a member
+   and which variable holds its values (-1 for none).  Coordinates -A or -S
+   removes are passed over. */
+static int _secondIndex(cdf_file_t* pFile, const cdf_var_t* pV, const reduce_t* pRed, int* pDim)
 {
-	for(int d = 1; d <= pFirst->nDims; ++d){
-		if(pFirst->asDepend[d][0] == '\0') continue;
+	for(int d = 1; d <= pV->nDims; ++d){
+		if(pV->asDepend[d][0] == '\0') continue;
+		if(_isReduced(pRed, pV->asDepend[d])) continue;
 		*pDim = d - 1;
-		return cdf_varIndex(pFile, pFirst->asDepend[d]);
+		return cdf_varIndex(pFile, pV->asDepend[d]);
 	}
 	*pDim = -1;
 	return -1;
+}
+
+/* Put a yTag table in ascending order.  das2 clients are meant to take any
+   order but few were tested against one that descends, and particle energy
+   tables often do.  Returns the output position of each input position, or
+   NULL when the table is in order already. */
+typedef struct tag_pos { double rTag; long iPos; } tag_pos_t;
+
+static int _tagCmp(const void* p1, const void* p2)
+{
+	const tag_pos_t* pA = (const tag_pos_t*)p1;
+	const tag_pos_t* pB = (const tag_pos_t*)p2;
+	if(pA->rTag < pB->rTag) return -1;
+	if(pA->rTag > pB->rTag) return 1;
+	return (pA->iPos < pB->iPos) ? -1 : (pA->iPos > pB->iPos);
+}
+
+static long* _sortTags(double* pTable, long nItems)
+{
+	bool bSorted = true;
+	for(long i = 1; (i < nItems) && bSorted; ++i)
+		if(pTable[i] < pTable[i-1]) bSorted = false;
+	if(bSorted) return NULL;
+
+	tag_pos_t* pTags = (tag_pos_t*)malloc(nItems * sizeof(tag_pos_t));
+	long* pOrder = (long*)malloc(nItems * sizeof(long));
+	if((pTags == NULL)||(pOrder == NULL)){ free(pTags); free(pOrder); return NULL; }
+	for(long i = 0; i < nItems; ++i){ pTags[i].rTag = pTable[i]; pTags[i].iPos = i; }
+	qsort(pTags, nItems, sizeof(tag_pos_t), _tagCmp);
+	for(long i = 0; i < nItems; ++i){
+		pOrder[pTags[i].iPos] = i;
+		pTable[i] = pTags[i].rTag;
+	}
+	free(pTags);
+	return pOrder;
+}
+
+/* The output item of each element in a member's record: its position on
+   the kept CDF dim, moved by pOrder when the yTags were sorted.  All other
+   dims fall onto it.  With no kept dim the whole record is item 0. */
+static int _binMap(var_src_t* pS, int iKeep, const long* pOrder)
+{
+	pS->nElems = 1;
+	for(int d = 0; d < pS->nDims; ++d) pS->nElems *= pS->aCount[d];
+	long nInner = 1;
+	for(int d = iKeep + 1; d < pS->nDims; ++d) nInner *= pS->aCount[d];
+
+	pS->pBin = (long*)malloc(pS->nElems * sizeof(long));
+	if(pS->pBin == NULL) return daserrf(PERR, "Out of memory");
+	for(long i = 0; i < pS->nElems; ++i){
+		long iItem = (iKeep < 0) ? 0 : (i / nInner) % pS->aCount[iKeep];
+		pS->pBin[i] = (pOrder != NULL) ? pOrder[iItem] : iItem;
+	}
+	return DAS_OKAY;
 }
 
 /* Read a non record varying rank 1 table as doubles, in its own units */
@@ -679,9 +844,10 @@ static double* _readTable(cdf_file_t* pFile, const cdf_var_t* pV)
 
 /* Decide the layout for the one dataset and build its packet descriptor.
    Refusals are das errors naming the obstacle. */
-static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
+static int _planLayout(cdf_file_t* pFile, const reduce_t* pRed, pkt_layout_t* pL)
 {
 	memset(pL, 0, sizeof(pkt_layout_t));
+	pL->bSum = pRed->bSum;
 
 	if(pFile->nDs != 1){
 		char sList[2048] = {'\0'};
@@ -712,17 +878,43 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 	strncpy(pL->sTime, pT->sName, CVAR_NAME_SZ - 1);
 	pL->nTimeType = pT->nType;
 
-	if(pDs->nRank > 2)
+	/* -A and -S: the coordinates of this dataset that go away.  A name that
+	   is no variable in the file is taken for a typo; one the dataset does
+	   not depend on leaves nothing to do, so mixed requests need no care. */
+	const char* sVerb = pRed->bSum ? "sum" : "average";
+	int nGone = 0;
+	char sLeft[DASIDX_MAX * (CVAR_NAME_SZ + 2)] = {'\0'};
+	for(int d = 1; d <= pFirst->nDims; ++d){
+		if(pFirst->asDepend[d][0] == '\0') continue;
+		if(_isReduced(pRed, pFirst->asDepend[d])){ ++nGone; continue; }
+		if(sLeft[0] != '\0') strcat(sLeft, ", ");
+		strcat(sLeft, pFirst->asDepend[d]);
+	}
+	for(int i = 0; i < pRed->nCoords; ++i){
+		bool bHit = false;
+		for(int d = 1; d <= pFirst->nDims; ++d)
+			if(strcmp(pFirst->asDepend[d], pRed->asCoord[i]) == 0) bHit = true;
+		if(bHit) continue;
+		if(cdf_varIndex(pFile, pRed->asCoord[i]) < 0)
+			return daserrf(PERR, "Can not %s over %s, %s has no such variable",
+				sVerb, pRed->asCoord[i], pFile->sPath);
+		daslog_infof("%s does not depend on %s, nothing to %s", pFirst->sName,
+			pRed->asCoord[i], sVerb);
+	}
+	int nRank = pDs->nRank - nGone;
+
+	if(nRank > 2)
 		return daserrf(
 			PERR, "%s depends on %d coordinates; a das2 packet holds time and at most "
-			"one more", pFirst->sName, pDs->nRank
+			"one more.  Use -A or -S to average or sum over the others: %s",
+			pFirst->sName, nRank, sLeft
 		);
 
 	/* the second index and its table */
 	cdf_var_t* pC = NULL;
 	int iItemDim = -1;
-	if(pDs->nRank == 2){
-		int iC = _secondIndex(pFile, pFirst, &iItemDim);
+	if(nRank == 2){
+		int iC = _secondIndex(pFile, pFirst, pRed, &iItemDim);
 		if(iC >= 0) pC = pFile->aVars + iC;
 		if((pC != NULL) && pC->bRecVary)
 			return daserrf(PERR, "%s varies by record; das2 yTags are fixed for the stream, "
@@ -737,10 +929,17 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 
 	/* any multi component member on a rank 2 dataset forces the unroll */
 	bool bMulti = false;
-	for(int m = 0; m < pDs->nMembers; ++m)
-		if(pFile->aVars[pDs->aMembers[m]].nComps > 1) bMulti = true;
+	for(int m = 0; m < pDs->nMembers; ++m){
+		const cdf_var_t* pV = pFile->aVars + pDs->aMembers[m];
+		if(pV->nComps < 2) continue;
+		bMulti = true;
+		if(nGone > 0)
+			return daserrf(PERR, "%s has components, -A and -S take one value per position.  "
+				"Name one component, as %s.%s", pV->sName, pV->sName,
+				(pV->nLabels > 0) ? pV->aLabels[0] : "0");
+	}
 
-	if(pDs->nRank == 1)
+	if(nRank == 1)
 		pL->mode = LAYOUT_Y;
 	else if(!bMulti)
 		pL->mode = LAYOUT_YSCAN;
@@ -775,6 +974,27 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 		unitsC = DASUNITS_SECONDS;
 	}
 
+	/* yTags ascend.  The unroll is left alone, its samples go out in file
+	   order under times of their own. */
+	long* pOrder = NULL;
+	if((pL->mode == LAYOUT_YSCAN) && (pTable != NULL)){
+		pOrder = _sortTags(pTable, pL->nItems);
+		if((pOrder != NULL) && bSeries){
+			rMin += rStep * (pL->nItems - 1);
+			rStep = -rStep;
+		}
+	}
+	bool bMapped = (nGone > 0)||(pOrder != NULL);
+	if(bMapped){
+		long nOut = (pL->mode == LAYOUT_YSCAN) ? pL->nItems : 1;
+		pL->pSum = (double*)malloc(nOut * sizeof(double));
+		pL->pCnt = (long*)malloc(nOut * sizeof(long));
+		if((pL->pSum == NULL)||(pL->pCnt == NULL)){
+			free(pTable); free(pOrder);
+			return daserrf(PERR, "Out of memory");
+		}
+	}
+
 	/* the packet: time first */
 	pL->pPkt = new_DasPkt();
 	pL->pX = new_DasPlane(DASPLANETYPE_X, "", new_DasEnc(DAS2DT_LE_REAL, 8, NULL), DASUNITS_US2000);
@@ -792,6 +1012,30 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 		pS->rFill = _fillAsDouble(pFile, pV);
 		if((pV->sDeltaPlus[0] != '\0')||(pV->sDeltaMinus[0] != '\0')) bDeltas = true;
 
+		/* The kept dim is found on each member by its own attributes, a
+		   shared DEPEND chain does not promise a shared dim order */
+		char sGone[DASIDX_MAX * (CVAR_NAME_SZ + 24)] = {'\0'};
+		if(bMapped){
+			int iKeep = -1;
+			_secondIndex(pFile, pV, pRed, &iKeep);
+			if((pL->mode == LAYOUT_YSCAN) && ((iKeep < 0)||(pV->aDimSz[iKeep] != pL->nItems))){
+				free(pTable); free(pOrder);
+				return daserrf(PERR, "%s does not run along %s, it can not share a <yscan> "
+					"with %s", pV->sName, (pC != NULL) ? pC->sName : "the second index",
+					pFirst->sName);
+			}
+			if(_binMap(pS, iKeep, pOrder) != DAS_OKAY){ free(pTable); free(pOrder); return PERR; }
+
+			for(int d = 1; d <= pV->nDims; ++d){
+				if((pV->asDepend[d][0] == '\0')||!_isReduced(pRed, pV->asDepend[d])) continue;
+				size_t u = strlen(sGone);
+				snprintf(sGone + u, sizeof(sGone) - u, "%s%s (%ld values)", (u > 0) ? ", " : "",
+					pV->asDepend[d], pV->aDimSz[d-1]);
+			}
+			if(sGone[0] != '\0')
+				daslog_infof("%s: %s over %s", pV->sName, sVerb, sGone);
+		}
+
 		const char* sDim = _dimName(pDs, pV);
 		DasUnits units = cdf_varUnits(pV);
 		char sPlane[CVAR_NAME_SZ + 40];
@@ -806,8 +1050,10 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 				pP = new_DasPlane_yscan(sDim, _valueEncoding(pV->nType), units, pL->nItems, NULL, pTable, unitsC);
 			else
 				pP = new_DasPlane_yscan(sDim, _valueEncoding(pV->nType), units, pL->nItems, NULL, NULL, DASUNITS_DIMENSIONLESS);
-			if(pP == NULL){ free(pTable); return PERR; }
+			if(pP == NULL){ free(pTable); free(pOrder); return PERR; }
 			_addPlaneProps(pFile, pV, pP, 'z');
+			if(sGone[0] != '\0')
+				DasDesc_setVal((DasDesc*)pP, pRed->bSum ? "summedOver" : "averagedOver", sGone);
 			if(pC != NULL){
 				char sLbl[256];
 				if(cdf_varAttrStr(pFile->id, pC->nVarNum, "LABLAXIS", sLbl, sizeof(sLbl)) && (sLbl[0] != '\0'))
@@ -819,7 +1065,7 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 		}
 		else{
 			pS->nComps = pV->nComps;
-			if(pS->nComps > MAX_COMPS){ free(pTable); return daserrf(PERR, "%s has more than %d components", pV->sName, MAX_COMPS); }
+			if(pS->nComps > MAX_COMPS){ free(pTable); free(pOrder); return daserrf(PERR, "%s has more than %d components", pV->sName, MAX_COMPS); }
 			for(int c = 0; c < pS->nComps; ++c){
 				if(pS->nComps == 1)
 					snprintf(sPlane, sizeof(sPlane), "%s", sDim);
@@ -828,8 +1074,10 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 				else
 					snprintf(sPlane, sizeof(sPlane), "%s_%d", sDim, c);
 				DasPlane* pP = new_DasPlane(DASPLANETYPE_Y, sPlane, _valueEncoding(pV->nType), units);
-				if(pP == NULL){ free(pTable); return PERR; }
+				if(pP == NULL){ free(pTable); free(pOrder); return PERR; }
 				_addPlaneProps(pFile, pV, pP, 'y');
+				if(sGone[0] != '\0')
+					DasDesc_setVal((DasDesc*)pP, pRed->bSum ? "summedOver" : "averagedOver", sGone);
 				/* a component's label is its own, the variable's label describes the set */
 				if((pS->nComps > 1)&&(c < pV->nLabels)){
 					if(DasDesc_has((DasDesc*)pP, "yLabel"))
@@ -853,6 +1101,7 @@ static int _planLayout(cdf_file_t* pFile, pkt_layout_t* pL)
 	}
 	else
 		free(pTable);
+	free(pOrder);
 
 	return DAS_OKAY;
 }
@@ -947,7 +1196,25 @@ static int _streamFile(cdf_file_t* pFile, pkt_layout_t* pL, DasIO* pIo, const Da
 					var_src_t* pS = pL->aSrcs + s;
 					size_t uSz = dasvt_size(cdf_valType(pS->nType));
 					const uint8_t* pRec = apBuf[s] + i * uSz * aRd[s].nElemsPerRec;
-					if(pL->mode == LAYOUT_YSCAN){
+					if(pS->pBin != NULL){
+						/* Reduced or reordered.  Fill is left out, so an item is
+						   fill only when nothing landed on it. */
+						long nOut = (pL->mode == LAYOUT_YSCAN) ? pL->nItems : 1;
+						for(long k = 0; k < nOut; ++k){ pL->pSum[k] = 0.0; pL->pCnt[k] = 0; }
+						for(long k = 0; k < pS->nElems; ++k){
+							double r = _elemAsDouble(pS->nType, pRec + k * uSz);
+							if((r == pS->rFill)||isnan(r)) continue;
+							pL->pSum[pS->pBin[k]] += r;
+							++(pL->pCnt[pS->pBin[k]]);
+						}
+						for(long k = 0; k < nOut; ++k){
+							double r = DASVAL_FILL;
+							if(pL->pCnt[k] > 0)
+								r = pL->bSum ? pL->pSum[k] : pL->pSum[k] / pL->pCnt[k];
+							DasPlane_setValAt(pS->aPlanes[0], k, r);
+						}
+					}
+					else if(pL->mode == LAYOUT_YSCAN){
 						/* the one scalar per item; a selected component rides at
 						   offset 0 of its (width 1) axis */
 						for(long k = 0; k < pL->nItems; ++k)
@@ -1037,6 +1304,9 @@ int main(int argc, char** argv)
 
 	DAS_EXIT( cdf_parsePropMap(opts.aPropMap) );
 
+	reduce_t reduce;
+	DAS_EXIT( _parseReduce(&opts, &reduce) );
+
 	bool bBounded = DasRng_hasBeg(&(opts.range)) && DasRng_hasEnd(&(opts.range));
 	cdf_select_t sel = {
 		.sCoordMap = opts.aCoordMap, .sDefVars = opts.aDefVars,
@@ -1055,7 +1325,7 @@ int main(int argc, char** argv)
 		cdf_file_t* pFile = (cdf_file_t*)calloc(1, sizeof(cdf_file_t));
 		int nRet = cdf_openAndClassify(pFile, sFirst, &selAll);
 		if(nRet == DAS_OKAY){
-			cdf_listVars(pFile, 2, "Not compatible with das2, try das3_from_cdf");
+			cdf_listVars(pFile, 2, "Too many coordinates for das2, reduce with -A or -S or try das3_from_cdf");
 			CDFcloseCDF(pFile->id);
 		}
 		free(pFile);
@@ -1091,7 +1361,7 @@ int main(int argc, char** argv)
 			cdf_listFile(pFile, &sel);
 			printf("\ndas2 packet header\n------------------\n");
 			g_sLastErr[0] = '\0';   /* so a refusal below reports its own reason */
-			if(_planLayout(pFile, &g_layout) == DAS_OKAY){
+			if(_planLayout(pFile, &reduce, &g_layout) == DAS_OKAY){
 				DasBuf* pBuf = new_DasBuf(65536);
 				size_t uHdr = 0;
 				const uint8_t* pHdr = NULL;
@@ -1134,7 +1404,7 @@ int main(int argc, char** argv)
 
 		if(nFiles == 0){
 			if(cdf_addGlobalProps(pFirst, (DasDesc*)g_pSd) != DAS_OKAY) goto STREAM_ERR;
-			if(_planLayout(pFirst, &g_layout) != DAS_OKAY) goto STREAM_ERR;
+			if(_planLayout(pFirst, &reduce, &g_layout) != DAS_OKAY) goto STREAM_ERR;
 			_addStreamHints(&g_layout, g_pSd);
 			DAS_EXIT( DasStream_addDesc(g_pSd, (DasDesc*)g_layout.pPkt, 1) );
 			DAS_EXIT( DasIO_writeStreamDesc(g_pIoOut, g_pSd) );
@@ -1176,6 +1446,9 @@ int main(int argc, char** argv)
 	DasIO_close(g_pIoOut);
 	daslog_infof("%ld packets sent from %d file(s)", nPkts, nFiles);
 	free(g_layout.pOffSec);
+	free(g_layout.pSum);
+	free(g_layout.pCnt);
+	for(int s = 0; s < g_layout.nSrcs; ++s) free(g_layout.aSrcs[s].pBin);
 	free(pFirst);
 	free(pFile);
 	return 0;

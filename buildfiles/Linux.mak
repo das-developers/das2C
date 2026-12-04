@@ -653,6 +653,7 @@ test_cdf:$(BD) $(BD)/das3_cdf $(BD)/das3_from_cdf $(BD)/das2_from_cdf $(BD)/Test
 	$(BD)/das3_cdf -l warning -i examples/ex43_msc_complex_cal.d3b -o $(BD) -r
 	$(BD)/das3_cdf -l warning -i examples/ex43_msc_complex_cal.d3b -o $(BD)/ex43_keep.cdf -r -k
 	test/das3_cdf_group_test.sh $(BD)       # plotGroup: dataset groups through CDF files
+	test/das2_from_cdf_rank_test.sh $(BD)   # -A, -S: rank 3 into a das2 packet
 	$(BD)/TestCdf $(BD)
 
 # Optional test.  Run test progs under valgrind.
