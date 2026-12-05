@@ -1,0 +1,67 @@
+{
+	"upload_type": "software",
+	"title": "das2C",
+	"description": "<p>das2C is a portable C library and set of utility programs for reading, writing and processing das streams, versions 2.x and 3.x.  das streams are self-describing data streams used to serve space plasma physics data from planetary and heliophysics missions, and ground-based low-frequency radio astronomy data, over HTTP.  The library provides SI unit handling, dataset accumulation, spectrogram generation, time averaging, SPICE operations on streams, and conversion to CSV and CDF.  It is the core of das3js, das3mat, and das3py, and its utilities perform server-side processing for dasFlex web services.</p><p>Since April 2026, and predominantly since June 2026, most new code, tests and documentation in das2C were drafted by AI models (Anthropic Claude) at the direction of C. Piker, who set the design and interfaces, reviewed every change, directed revisions, edited the result, and is responsible for all of it.  From June 2026 the model and version are recorded per commit in <code>Developed-with:</code> git trailers.</p>",
+	"creators": [
+		{
+			"name": "Piker, Chris",
+			"affiliation": "University of Iowa",
+			"orcid": "0000-0002-0075-4705"
+		},
+		{
+			"name": "Granroth, Larry",
+			"affiliation": "University of Iowa",
+			"orcid": "0000-0001-6645-7722"
+		}
+	],
+	"contributors": [
+		{
+			"name": "Faden, Jeremy",
+			"affiliation": "University of Iowa",
+			"orcid": "0000-0003-2397-488X",
+			"type": "ProjectMember"
+		},
+		{
+			"name": "West, Ed",
+			"affiliation": "University of Iowa",
+			"type": "ProjectMember"
+		},
+		{
+			"name": "Roy J. Carver Charitable Trust",
+			"type": "Sponsor"
+		}
+	],
+	"license": "lgpl-2.1-only",
+	"keywords": [
+		"das2",
+		"das3",
+		"planetary science",
+		"heliophysics",
+		"space physics",
+		"radio astronomy",
+		"plasma waves",
+		"magnetosphere",
+		"data streams",
+		"spectrograms",
+		"CDF",
+		"SPICE"
+	],
+	"notes": "Development of das2C was supported by NASA through the Cassini RPWS, Mars Express MARSIS/AIS, Juno Waves, Voyager PWS, and TRACERS Science Operations Center efforts at the University of Iowa.  We acknowledge the use of the Space Physics Data Repository at The University of Iowa supported by the Roy J. Carver Charitable Trust.",
+	"related_identifiers": [
+		{
+			"identifier": "https://das2.org",
+			"relation": "isDocumentedBy",
+			"resource_type": "publication-softwaredocumentation"
+		},
+		{
+			"identifier": "10.5281/zenodo.3588534",
+			"relation": "isDocumentedBy",
+			"resource_type": "publication-technicalnote"
+		},
+		{
+			"identifier": "10.1002/essoar.10500359.1",
+			"relation": "isDescribedBy",
+			"resource_type": "publication-preprint"
+		}
+	]
+}

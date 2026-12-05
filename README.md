@@ -1,6 +1,9 @@
-# das2C - version 3.0
+# das2C - version 3.0.x
 
-[![Anaconda Package](https://anaconda.org/dasdevelopers/das2c/badges/version.svg)](https://anaconda.org/dasdevelopers/das2c)
+[![Ubuntu](https://github.com/das-developers/das2C/actions/workflows/ubuntu.yml/badge.svg?branch=master)](https://github.com/das-developers/das2C/actions/workflows/ubuntu.yml)
+[![macOS](https://github.com/das-developers/das2C/actions/workflows/macos.yml/badge.svg?branch=master)](https://github.com/das-developers/das2C/actions/workflows/macos.yml)
+[![Windows](https://github.com/das-developers/das2C/actions/workflows/windows.yml/badge.svg?branch=master)](https://github.com/das-developers/das2C/actions/workflows/windows.yml)
+[![Emscripten](https://github.com/das-developers/das2C/actions/workflows/emscripten.yml/badge.svg?branch=master)](https://github.com/das-developers/das2C/actions/workflows/emscripten.yml)
 
 Das servers typically provide data relavent to space plasma and magnetospheric
 physics research.  To retrieve data, an HTTP GET request is posted to a das 
@@ -29,18 +32,6 @@ reasonable overview  of das2C. The AI generated containment and inheritance
 diagrams are actually quite useful.
 
 [![DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/das-developers/das2C)
-
-## Packages: Anaconda, RPM, etc.
-
-[![Anaconda Package](https://anaconda.org/dasdevelopers/das2c/badges/version.svg)](https://anaconda.org/DasDevelopers/das2c)
-
-The easiest way to get das2C is just to use a package manager.  The one with the most
-support is Anaconda, as das2C is required for das2py.  To install in miniconda/anaconda:
-
-```
-source miniconda3/bin/activate
-conda install -c dasdevelopers das2c
-```
 
 ## Manual build prequisites
 

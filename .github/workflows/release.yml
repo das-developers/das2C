@@ -18,7 +18,9 @@
 # tag must match "version-string" in vcpkg.json, so a release can't go out
 # with a mismatched version number.  Nothing is published unless every build
 # and its tests pass.  To redo a release, delete it and its tag on GitHub,
-# then push the tag again.
+# then push the tag again.  Zenodo archives every published release under
+# a new DOI that deleting the GitHub release does not remove, so do a dry
+# run (below) before pushing a version tag.
 #
 # For a dry run, start this workflow by hand from the Actions tab.  It builds
 # and packages everything the same way, but instead of publishing it uploads

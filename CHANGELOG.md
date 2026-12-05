@@ -8,7 +8,13 @@ if desired.
 Newest release first.
 
 
-## Unreleased
+## 3.0.10 - 2026-12-05
+
+### Fixes
+
+- `das-basic-stream-v2.2.xsd`: the property name pattern escapes its `-`.
+  Unescaped it formed a reversed range, `.` to `,`, and strict validators
+  rejected the whole schema.
 
 ### Behavior
 

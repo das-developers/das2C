@@ -1,0 +1,55 @@
+cff-version: 1.2.0
+message: "If you use das2C in your work, please cite it as below."
+title: "das2C"
+type: software
+abstract: >-
+  das2C is a portable C library and set of utility programs for reading,
+  writing and processing das streams, versions 2.x and 3.x.  das streams are
+  self-describing data streams used to serve space plasma physics data from
+  planetary and heliophysics missions, and ground-based low-frequency radio
+  astronomy data, over HTTP.  The library provides SI unit handling, dataset
+  accumulation, spectrogram generation, time averaging, SPICE operations on
+  streams, and conversion to CSV and CDF.  It is the core of das3js,
+  das3mat, and das3py, and its utilities perform server-side processing for
+  dasFlex web services.
+
+  Since April 2026, and predominantly since June 2026, most new code, tests
+  and documentation in das2C were drafted by AI models (Anthropic Claude) at
+  the direction of C. Piker, who set the design and interfaces, reviewed
+  every change, directed revisions, edited the result, and is responsible
+  for all of it.  From June 2026 the model and version are recorded per
+  commit in Developed-with: git trailers.
+authors:
+  - family-names: Piker
+    given-names: Chris
+    affiliation: "University of Iowa"
+    orcid: "https://orcid.org/0000-0002-0075-4705"
+  - family-names: Granroth
+    given-names: Larry
+    affiliation: "University of Iowa"
+    orcid: "https://orcid.org/0000-0001-6645-7722"
+repository-code: "https://github.com/das-developers/das2C"
+url: "https://das2.org"
+# Single SPDX identifier: a CFF license list means "any one of these".
+# Source headers say LGPL version 2.1 with no "or later", hence -only.
+license: LGPL-2.1-only
+keywords:
+  - das2
+  - das3
+  - planetary science
+  - heliophysics
+  - space physics
+  - radio astronomy
+  - plasma waves
+  - magnetosphere
+  - data streams
+  - spectrograms
+  - CDF
+  - SPICE
+# Zenodo NOTE: while .zenodo.json exists, Zenodo ignores this file and takes
+# its record metadata from .zenodo.json alone.  This file still drives
+# GitHub's "Cite this repository" button, so keep the two in step.  Zenodo
+# takes the version from the release tag.
+# version: 3.0.10
+# date-released: YYYY-MM-DD
+# doi: 10.5281/zenodo.NNNNNNN
