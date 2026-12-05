@@ -27,8 +27,24 @@
 			"type": "ProjectMember"
 		},
 		{
+			"name": "Kurth, William S.",
+			"affiliation": "University of Iowa",
+			"orcid": "0000-0002-5471-6202",
+			"type": "Supervisor"
+		},
+		{
+			"name": "Miles, David M.",
+			"affiliation": "University of Iowa",
+			"orcid": "0000-0002-4714-5966",
+			"type": "Supervisor"
+		},
+		{
 			"name": "Roy J. Carver Charitable Trust",
 			"type": "Sponsor"
+		},
+		{
+			"name": "Department of Physics & Astronomy, University of Iowa",
+			"type": "HostingInstitution"
 		}
 	],
 	"license": "lgpl-2.1-only",
