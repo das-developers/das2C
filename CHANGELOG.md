@@ -41,13 +41,22 @@ Newest release first.
   per bin, `-w` waits for records that arrive late, text and byte data are
   refused.
 
-- `das3_cache_rdr`: builds again and reads das2 stream caches.  The command
-  line has changed since the initial unused draft.
+- `das3_cache_rdr`: builds again and reads das2 and das3 stream caches,
+  binary or text.  das3 blocks pass through as bytes, only the two edge
+  blocks are decoded to trim records.  The command line has changed since
+  the initial unused draft.
 
 - `das2_bin_avgsec`, `das2_bin_peakavgsec`, `das2_bin_ratesec`: records
   before the start of the first bin put in a proper bin. Bin numbers on
   longer truncated toward zero, which erroneously folded those records into
   the first bin.
+
+- `das3_cdf`: as a pipeline filter, the temporary file goes under `$TMPDIR`,
+  or `/tmp`, in a private `d3cdf-XXXXXX` directory, no longer in
+  `~/.das/cdftmp`.  The home of a web server account is often not writable,
+  which made CDF output fail under mod_wsgi.  The directory is removed on
+  every way out, including SIGTERM and a closed output pipe.  `-t DIR`
+  still picks the parent directory.
 
 - `das3_from_cdf`, `das2_from_cdf`: UNITS written with IDL superscript markup
   (`cm!E-2!Ns!E-1!N`) are converted instead of being sent as dimensionless.

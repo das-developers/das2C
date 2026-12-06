@@ -22,7 +22,7 @@
 
 **************************************************************************** */
 
-#define _POSIX_C_SOURCE 200112L
+#define _POSIX_C_SOURCE 200809L   /* mkdtemp() */
 
 #include <stdio.h>
 #include <inttypes.h>
@@ -37,6 +37,8 @@
 #else
 #include <strings.h>
 #include <unistd.h> 
+#include <signal.h>
+#include <errno.h>
 #define NEW_FILE_MODE S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH
 #endif
 
@@ -61,7 +63,6 @@
 #define DASCDF_MAX_ATTR_MAP 16 /* --prop-map entries */
 
 #define CRED_FILE     "creds"      /* under dasfs_userDir() */
-#define DEF_TEMP_DIR  "cdftmp"     /* under dasfs_userDir(), so one rm -r clears it */
 
 #define LOC_PATH_LEN 256
 
@@ -69,13 +70,24 @@
 
 #define VAR_MAP_MAX_LINE 256
 
-/* For help text only, dasfs_userDir() does the lookup */
+/* For help text only, dasfs_userDir() and _sysTmpDir() do the lookups.
+   HELP_TEMP_DIR is printed through a %s, HELP_TEMP_HOW is part of the format
+   so it must not contain a percent sign. */
 #ifdef _WIN32
 #define HELP_USERDIR  "%USERPROFILE%\\.das"
+#define HELP_TEMP_DIR "%TEMP%, then %TMP%, then the current directory"
+#define HELP_TEMP_HOW \
+"                 The file is named d3cdf-tmp-PID.cdf and is removed when the\n" \
+"                 program ends.\n"
 #else
 #define HELP_USERDIR  "$HOME/.das"
+#define HELP_TEMP_DIR "$TMPDIR, or /tmp if TMPDIR is not set"
+#define HELP_TEMP_HOW \
+"                 Each run works in a subdirectory of its own there, named\n" \
+"                 d3cdf-XXXXXX, and removes it when it ends or is stopped by\n" \
+"                 a signal.  The home directory is not used, the accounts web\n" \
+"                 servers run under often can not write to theirs.\n"
 #endif
-#define HELP_TEMP_DIR HELP_USERDIR DASFS_SEPS DEF_TEMP_DIR
 
 /* Add a little user-flag for arrays so we know which ones to clear after 
    a batch write */
@@ -254,11 +266,13 @@ void prnHelp()
 "                 write record data after the stream completes.\n"
 "\n"
 "   -t DIR,--temp-dir=DIR\n"
-"                 Directory for writing temporary files when run as a command\n"
-"                 pipeline filter.  Defaults to \"%s\", or the same\n"
-"                 place under DAS_USERDIR if that environment variable is set.\n"
-"                 Use this, or DAS_USERDIR, when running under a web server\n"
-"                 whose account has no writable home.  Ignored if -o is given.\n"
+"                 Directory for the temporary file that is written when run as\n"
+"                 a command pipeline filter.  Ignored if -o is given.  The\n"
+"                 default is:\n"
+"\n"
+"                    %s\n"
+"\n"
+HELP_TEMP_HOW
 "\n"
 "   -a FILE,--auth-toks=FILE\n"
 "                 Read saved server credentials from FILE.  Defaults to\n"
@@ -442,10 +456,7 @@ int parseArgs(int argc, char** argv, popts_t* pOpts)
 
 	strcpy(pOpts->aLevel, "info");
 
-	snprintf(
-		pOpts->aTmpDir, DAS_FIELD_SZ(popts_t, aTmpDir) - 1, "%s" DASFS_SEPS DEF_TEMP_DIR,
-		dasfs_userDir()
-	);
+	/* aTmpDir stays empty unless -t is given, see _mkScratch() */
 
 	int i = 0;
 	while(i < (argc-1)){
@@ -3604,6 +3615,125 @@ das_errcode writeFileToStdout(const char* sFile)
 }
 
 /* ************************************************************************* */
+/* Filter mode scratch space
+
+   libcdf can only write to a named file, so with no -o the CDF is built on
+   disk and then copied to stdout.  The names are kept at file scope so that
+   every way out of the program can clear them, signals included.  A web
+   server stops this program each time a client drops a download, and what
+   is left behind then piles up in a directory nobody looks at.
+*/
+static char g_sScratchFile[LOC_PATH_LEN] = {'\0'};
+#ifndef _WIN32
+static char g_sScratchDir[LOC_PATH_LEN] = {'\0'};
+#endif
+
+/* This program opens a handful of files, see _rmScratch() */
+#define SCRATCH_FD_END 256
+
+/* Also runs inside a signal handler, async-signal-safe calls only */
+static void _rmScratch(void)
+{
+#ifdef _WIN32
+	if(g_sScratchFile[0] != '\0') remove(g_sScratchFile);
+#else
+	if((g_sScratchFile[0] != '\0') && (access(g_sScratchFile, F_OK) == 0)){
+		/* Still there, so this is not the normal way out and libcdf has the
+		   file open.  NFS only renames a file that is unlinked while open,
+		   and the directory then can not be removed.  libcdf's descriptor
+		   is not known here and CDFcloseCDF() is not signal safe, so close
+		   them all.  The process is ending, and in filter mode the scratch
+		   file is the only thing written besides stdout and stderr. */
+		for(int nFd = 3; nFd < SCRATCH_FD_END; ++nFd) close(nFd);
+		unlink(g_sScratchFile);
+	}
+	if(g_sScratchDir[0] != '\0') rmdir(g_sScratchDir);
+#endif
+}
+
+#ifndef _WIN32
+static void _onStopSignal(int nSig)
+{
+	_rmScratch();
+	signal(nSig, SIG_DFL);  /* then end the way the signal asks, so the */
+	raise(nSig);            /* parent sees the same exit status as before */
+}
+#endif
+
+/* The system's place for temporary files.  Not the user directory: scratch
+   files are not user state, and HOME is no promise of a writable directory.
+   Service accounts commonly have a home they can not write to, and
+   mod_wsgi, for one, sets HOME to it. */
+static const char* _sysTmpDir(void)
+{
+	const char* s = NULL;
+#ifdef _WIN32
+	if(((s = getenv("TEMP")) != NULL) && (s[0] != '\0')) return s;
+	if(((s = getenv("TMP")) != NULL) && (s[0] != '\0')) return s;
+	return ".";
+#else
+	if(((s = getenv("TMPDIR")) != NULL) && (s[0] != '\0')) return s;
+	return "/tmp";
+#endif
+}
+
+/* Pick the scratch file name, in sWriteTo, and arrange for its removal.
+ *
+ * On POSIX systems the file goes in a new directory only this account can
+ * enter (mkdtemp).  /tmp is shared, and a file there with a name that can
+ * be guessed from the process ID could be planted ahead of time by someone
+ * else.  Windows temporary directories are per account already.
+ *
+ * sTmpDir: from -t, empty for the system default
+ */
+static das_errcode _mkScratch(const char* sTmpDir, char* sWriteTo, size_t uLen)
+{
+	if(sTmpDir[0] == '\0') sTmpDir = _sysTmpDir();
+	int nLen = 0;
+
+#ifdef _WIN32
+	nLen = snprintf(sWriteTo, uLen, "%s%cd3cdf-tmp-%d.cdf", sTmpDir, DASFS_SEPC, getpid());
+	if((nLen < 0)||((size_t)nLen >= uLen))
+		return daserrf(PERR, "Temporary directory name is too long: %s", sTmpDir);
+	if(dasfs_mkdirsTo(sWriteTo) != DAS_OKAY)
+		return daserrf(PERR, "Couldn't make directories to %s", sWriteTo);
+#else
+	char sDir[LOC_PATH_LEN] = {'\0'};
+	nLen = snprintf(sDir, sizeof(sDir), "%s/d3cdf-XXXXXX", sTmpDir);
+	if((nLen < 0)||((size_t)nLen >= sizeof(sDir)))
+		return daserrf(PERR, "Temporary directory name is too long: %s", sTmpDir);
+
+	/* Makes sTmpDir itself if needed, the last path component is left alone */
+	if(dasfs_mkdirsTo(sDir) != DAS_OKAY)
+		return daserrf(PERR, "Couldn't make directories to %s", sDir);
+
+	if(mkdtemp(sDir) == NULL)
+		return daserrf(PERR, "Couldn't make a temporary directory in %s, %s. "
+			"Use -t, or set TMPDIR, to name a directory that can be written.",
+			sTmpDir, strerror(errno)
+		);
+
+	nLen = snprintf(sWriteTo, uLen, "%s/out.cdf", sDir);
+	if((nLen < 0)||((size_t)nLen >= uLen)){
+		rmdir(sDir);
+		return daserrf(PERR, "Temporary directory name is too long: %s", sTmpDir);
+	}
+	strncpy(g_sScratchDir, sDir, LOC_PATH_LEN - 1);
+#endif
+
+	strncpy(g_sScratchFile, sWriteTo, LOC_PATH_LEN - 1);
+
+	atexit(_rmScratch);   /* covers return from main() and das error exits */
+#ifndef _WIN32
+	signal(SIGTERM, _onStopSignal);
+	signal(SIGINT,  _onStopSignal);
+	signal(SIGHUP,  _onStopSignal);
+	signal(SIGPIPE, _onStopSignal);  /* the reader of our stdout went away */
+#endif
+	return DAS_OKAY;
+}
+
+/* ************************************************************************* */
 
 int main(int argc, char** argv) 
 {
@@ -3661,24 +3791,11 @@ int main(int argc, char** argv)
 		}
 	}
 	else{
-		/* Just writing to a temporary location */
 		/* Temporary write and stream.  Would love to use tmpfile here, but 
-		   libcdf doesn't support it.  An explicit -t "" falls back to the
-		   default, parseArgs() fills it otherwise. */
-		if(opts.aTmpDir[0] == '\0'){
-			snprintf(ctx.sWriteTo, LOC_PATH_LEN-1, "%s%c%s%cd3cdf-tmp-%d.cdf", 
-				dasfs_userDir(), DASFS_SEPC, DEF_TEMP_DIR, DASFS_SEPC, getpid()
-			);
-		}	
-		else{
-			snprintf(ctx.sWriteTo, LOC_PATH_LEN-1, "%s%cd3cdf-tmp-%d.cdf", 
-				opts.aTmpDir, DASFS_SEPC, getpid()
-			);
-		}
+		   libcdf doesn't support it.  An empty -t means the system default. */
+		if((nRet = _mkScratch(opts.aTmpDir, ctx.sWriteTo, LOC_PATH_LEN)) != DAS_OKAY)
+			return nRet;
 		bReStream = true;
-		if(dasfs_mkdirsTo(ctx.sWriteTo) != DAS_OKAY){
-			return daserrf(PERR, "Couldn't make directories to %s", ctx.sWriteTo);	
-		}
 	}
 
 	/* Load the variable name mappings, and set var filter flag */
