@@ -271,7 +271,7 @@ das_errcode onPktData(DasPkt* pPdIn, int nPktId, void* vpState)
 		pState->rStartMicroSec = rCurTime;
 	
 	/* Note: If data are out of order this can be negative! */
-	long ilCurBin = (rCurTime - pState->rStartMicroSec)/pState->rBinSzMicroSec;
+	long ilCurBin = (long)floor((rCurTime - pState->rStartMicroSec)/pState->rBinSzMicroSec);
 	
 	if(labs(ilCurBin) > INT_MAX)
 		return daserrf(P_ERR, "Bin size too small, or bin0 too far away from "

@@ -234,6 +234,38 @@ DAS_API das_errcode DasBuf_puts(DasBuf* pThis, const char* sStr);
  */
 DAS_API das_errcode DasBuf_printf(DasBuf* pThis, const char* sFmt, ...);
 
+/** Write formatted text into a fixed width field, never more than nLen bytes
+ *
+ * Fixed width text columns are only readable if every value stays inside
+ * its column.  A printf field width such as "%8.2e" is a minimum, not a
+ * maximum: a value that needs more room simply takes it, and every column
+ * after it shifts.  This call writes at most @a nLen bytes, so the column
+ * holds, and tells you when a value had to be cut so you can decide what
+ * that means for your output.
+ *
+ * Like snprintf(), the return value is the length the whole text needed,
+ * whether or not it all fit:
+ * @code
+ *   int n = DasBuf_printfN(pBuf, 8, "% 8.2e", rVal);
+ *   if(n < 0)  return -n;          // the buffer failed, already reported
+ *   if(n > 8)                      // cut to fit, the value is not usable
+ *      return daserrf(MY_ERR, "%.6g doesn't fit an 8 byte column", rVal);
+ * @endcode
+ *
+ * Text shorter than @a nLen is not padded, choose a format whose width pads
+ * it, as "% 8.2e" does above.
+ *
+ * @param pThis the buffer to receive the text
+ * @param nLen the most bytes to write, at least 1
+ * @param sFmt a printf style format string
+ * @returns the length the whole text needed, so a value greater than
+ *          @a nLen means it was cut to @a nLen bytes.  Returns the negative
+ *          of a das_errcode if the buffer is read only or can't make room,
+ *          and the error has already been reported.
+ * @memberof DasBuf
+ */
+DAS_API int DasBuf_printfN(DasBuf* pThis, int nLen, const char* sFmt, ...);
+
 /** Write text to the buffer, word wrapped
  *
  * Runs of white space between words become one space, or a line break plus

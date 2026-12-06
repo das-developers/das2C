@@ -8,13 +8,19 @@ if desired.
 Newest release first.
 
 
-## 3.0.10 - 2026-12-05
+## 3.0.10 - unreleased
 
 ### Fixes
 
 - `das-basic-stream-v2.2.xsd`: the property name pattern escapes its `-`.
   Unescaped it formed a reversed range, `.` to `,`, and strict validators
   rejected the whole schema.
+
+- A text value wider than its fixed width field stops the write with an
+  error.  It used to overrun the field and mis-frame the packet.
+
+- A dataset header with an unused index triggers an error. It used to
+  be written with a negative size, `*;-3`.
 
 ### Behavior
 
@@ -23,11 +29,32 @@ Newest release first.
   closing parenthesis.  `sqrt(X)` is read as `(X)^1/2`.  Unbalanced
   parentheses, formerly ignored, are now a parse failure.
 
+### API
+
+- `DasBuf_printfN()` writes formatted text of at most N bytes and returns
+  the length the full text needed, so a caller can tell it didn't fit.
+
 ### Utilities
+
+- `das3_bin_avgsec`: new, averages das3 streams into time bins, as
+  `das2_bin_avgsec` does for das2 streams.  Waveforms collapse to one value
+  per bin, `-w` waits for records that arrive late, text and byte data are
+  refused.
+
+- `das3_cache_rdr`: builds again and reads das2 stream caches.  The command
+  line has changed since the initial unused draft.
+
+- `das2_bin_avgsec`, `das2_bin_peakavgsec`, `das2_bin_ratesec`: records
+  before the start of the first bin put in a proper bin. Bin numbers on
+  longer truncated toward zero, which erroneously folded those records into
+  the first bin.
 
 - `das3_from_cdf`, `das2_from_cdf`: UNITS written with IDL superscript markup
   (`cm!E-2!Ns!E-1!N`) are converted instead of being sent as dimensionless.
   `None` and `dimensionless` join the placeholder strings
+
+- `das3_from_cdf`, `das2_from_cdf`: CDF attribute names match without
+  regard to case, and VAR_TYPE values are read in any case.
 
 - `das3_from_cdf`, `das2_from_cdf`: up to 48 variables may be named in one
   request, was 32.  Housekeeping files run past the old limit.
@@ -42,6 +69,9 @@ Newest release first.
 
 - nmake builds on Windows report the source's `git describe` in
   `daslib_version()`, as the other builds do.
+
+- Test scripts run by hand find `md5sum` or `md5` themselves.  Without
+  `make` they compared two empty strings and passed.
 
 
 ## 3.0.9 - 2026-11-30

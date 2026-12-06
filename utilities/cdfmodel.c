@@ -278,13 +278,31 @@ static bool _timeAttrStr(long nType, const uint8_t* pVal, char* sBuf, size_t uLe
 	return true;
 }
 
+/* An attribute number by name.  Hand made CDFs often get the case of the
+   ISTP names wrong (Depend_0, Var_Type), so an exact miss falls back to a
+   case insensitive match. */
+static long _attrNum(CDFid id, const char* sAttr)
+{
+	long iAttr = CDFgetAttrNum(id, (char*)sAttr);
+	if(iAttr >= 0) return iAttr;
+
+	long nAttrs = 0;
+	if(CDFgetNumAttributes(id, &nAttrs) != CDF_OK) return -1;
+	char sName[CDF_ATTR_NAME_LEN256 + 1];
+	for(long i = 0; i < nAttrs; ++i){
+		if(CDFgetAttrName(id, i, sName) != CDF_OK) continue;
+		if(strcasecmp(sName, sAttr) == 0) return i;
+	}
+	return -1;
+}
+
 /* A variable attribute as a string.  Numeric attributes are formatted, time
    types as ISO 8601; a missing attribute leaves sBuf empty and returns
    false. */
 bool cdf_varAttrStr(CDFid id, long iVar, const char* sAttr, char* sBuf, size_t uLen)
 {
 	sBuf[0] = '\0';
-	long iAttr = CDFgetAttrNum(id, (char*)sAttr);
+	long iAttr = _attrNum(id, sAttr);
 	if(iAttr < 0) return false;
 	if(CDFconfirmzEntryExistence(id, iAttr, iVar) != CDF_OK) return false;
 
@@ -550,7 +568,7 @@ static const char* _cdfTypeName(long nType)
 static bool _globalAttrStr(CDFid id, const char* sAttr, char* sBuf, size_t uLen)
 {
 	sBuf[0] = '\0';
-	long iAttr = CDFgetAttrNum(id, (char*)sAttr);
+	long iAttr = _attrNum(id, sAttr);
 	if(iAttr < 0) return false;
 	if(CDFconfirmgEntryExistence(id, iAttr, 0) != CDF_OK) return false;
 	long nType = 0, nElems = 0;
@@ -602,7 +620,9 @@ static int _inventory(cdf_file_t* pFile)
 		if(CDF_MAD( CDFgetzVarNumRecsWritten(pFile->id, iVar, &(pV->nRecs)) ))
 			return PERR;
 
+		/* The ISTP values are lower case, compared that way from here on */
 		cdf_varAttrStr(pFile->id, iVar, "VAR_TYPE", pV->sVarType, sizeof(pV->sVarType));
+		for(char* p = pV->sVarType; *p != '\0'; ++p) *p = (char)tolower((unsigned char)*p);
 		for(int i = 0; i < DASIDX_MAX; ++i){
 			snprintf(sAttr, sizeof(sAttr), "DEPEND_%d", i);
 			cdf_varAttrStr(pFile->id, iVar, sAttr, pV->asDepend[i], CVAR_NAME_SZ);
@@ -1991,7 +2011,7 @@ const uint8_t* cdf_varFill(cdf_file_t* pFile, const cdf_var_t* pV, uint8_t* pBuf
 {
 	if(cdf_isTimeType(pV->nType)) return g_tt2kfill;
 
-	long iAttr = CDFgetAttrNum(pFile->id, (char*)"FILLVAL");
+	long iAttr = _attrNum(pFile->id, "FILLVAL");
 	if((iAttr >= 0)&&(CDFconfirmzEntryExistence(pFile->id, iAttr, pV->nVarNum) == CDF_OK)){
 		long nType = 0, nElems = 0;
 		if((CDFgetAttrzEntryDataType(pFile->id, iAttr, pV->nVarNum, &nType) == CDF_OK)&&

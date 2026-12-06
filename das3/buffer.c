@@ -251,6 +251,30 @@ das_errcode DasBuf_printf(DasBuf* pThis, const char* sFmt, ...)
 	return DAS_OKAY;
 }
 
+int DasBuf_printfN(DasBuf* pThis, int nLen, const char* sFmt, ...)
+{
+	if(pThis->pWrite == NULL)
+		return -daserrf(DASERR_BUF, "Attempted write to a read only buffer");
+	if(nLen < 1)
+		return -daserrf(DASERR_BUF, "A %d byte field can't hold any text", nLen);
+
+	/* Room for the capped text plus vsnprintf's NUL, which is not kept */
+	int nGrow = _DasBuf_ensure(pThis, (size_t)nLen + 1);
+	if(nGrow < 0) return -_DasBuf_fullErr(pThis, (size_t)nLen + 1);
+	if(nGrow > 0) return -nGrow;
+
+	/* One pass: vsnprintf stops at the cap but still reports the full length */
+	va_list argp;
+	va_start(argp, sFmt);
+	int nRet = vsnprintf(pThis->pWrite, (size_t)nLen + 1, sFmt, argp);
+	va_end(argp);
+	if(nRet < 0) return -daserrf(DASERR_BUF, "Error in vsnprintf");
+
+	pThis->pWrite += (nRet < nLen) ? nRet : nLen;
+	pThis->pReadEnd = pThis->pWrite;
+	return nRet;
+}
+
 das_errcode DasBuf_write(DasBuf* pThis, const void* pData, size_t uLen)
 {
 	if(pThis->pWrite == NULL) 

@@ -1092,6 +1092,17 @@ das_errcode DasDs_encodeHdr(DasDs* pThis, DasBuf* pBuf)
 	ptrdiff_t aShape[DASIDX_MAX] = DASIDX_INIT_UNUSED;
 	int nRank = DasDs_shape(pThis, aShape);
 
+	/* Check for rank errors.  An index takes its extent from the variables.
+	   When none gives it one, only a flag such as DASIDX_UNUSED is left,
+	   which is undefined for a dataset index range */
+	for(int i = 1; i < nRank; ++i){
+		if((aShape[i] < 0) && (aShape[i] != DASIDX_RAGGED))
+			return daserrf(DASERR_DS,
+				"Dataset %s: no variable gives index %d an extent, so its header "
+				"can't be written", DasDs_name(pThis), i
+			);
+	}
+
 	/* (group, name) is the dataset key, and an empty group is the null group,
 	   which joins nothing.  So group= is written only when there is one; a
 	   reader treats its absence as the null group, not as group=name. */

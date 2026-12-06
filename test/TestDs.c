@@ -44,6 +44,8 @@
 
 #include <das3/core.h>
 #include <das3/datset_p.h>  /* DASDS_LOC_ENC_SZ, the small vector size */
+#include <das3/form_lin.h>
+#include <das3/form_lin.h>
 
 const char* g_sProg = "TestDs";
 
@@ -201,6 +203,78 @@ static int test_codec_for(int nErr)
 	return 0;
 }
 
+/* An index nothing gives an extent can't be spelled in the header, the
+   encoder must refuse instead of printing the flag's number. */
+static int test_hdr_no_extent(int nErr)
+{
+	das_errdisp nWasDisp = daserr_disp();
+	daserr_setDisp(DASERRDISP_RET);
+
+	float rFill = -1.0f;
+	DasDs* pDs = new_DasDs("no_extent", "", 2);
+	DasAry* pAry = new_DasAry(
+		"amp", DASVT_FLOAT, 0, (const uint8_t*)&rFill, DAS_SHAPE1(0), DASUNITS_DIMENSIONLESS
+	);
+	if((pDs == NULL)||(pAry == NULL)||(DasDs_addAry(pDs, pAry) != DAS_OKAY))
+		return daserrf(nErr, "couldn't build the dataset");
+	dec_DasAry(pAry);
+
+	int8_t aMap[DASIDX_MAX] = {0, DASIDX_UNUSED, DASIDX_UNUSED, DASIDX_UNUSED,
+	                           DASIDX_UNUSED, DASIDX_UNUSED, DASIDX_UNUSED, DASIDX_UNUSED};
+	DasForm* pLin = new_DasFormLin();
+	DasVar* pVar = new_DasVarAry(pAry, 2, aMap, DASUNITS_DIMENSIONLESS, pLin);
+	del_DasForm(pLin);
+	DasDim* pDim = DasDs_makeDim(pDs, DASDIMTYPE_DATA, "amplitude", "amp");
+	if((pVar == NULL)||(pDim == NULL)||!DasDim_addVar(pDim, DASDIM_ROLE_CENTER, pVar))
+		return daserrf(nErr, "couldn't build the variable");
+
+	DasBuf* pBuf = new_DasBuf(4096);
+	daslog_info("======== The ERROR line below is intentional ========");
+	das_errcode nRet = DasDs_encodeHdr(pDs, pBuf);
+	if(nRet != DASERR_DS)
+		return daserrf(nErr, "encodeHdr gave %d for an index with no extent", nRet);
+
+	del_DasBuf(pBuf);
+	del_DasDesc((DasDesc*)pDs);
+	daserr_setDisp(nWasDisp);
+	daslog_info("Test 0d success. A header with an index no variable spans is refused.");
+	return 0;
+}
+
+/* A fixed width text field must not be overrun.  A 5 byte field leaves 4
+   bytes for the value, "% 4.2e" writes 12.0 as " 1.20e+01", 9 bytes, so the
+   writer has to refuse it rather than push the next field along. */
+static int test_text_overflow(int nErr)
+{
+	das_errdisp nWasDisp = daserr_disp();
+	daserr_setDisp(DASERRDISP_RET);
+
+	float rFill = -1.0f;
+	DasDs* pDs = new_DasDs("text_width", "", 1);
+	DasAry* pAry = new_DasAry(
+		"amp", DASVT_FLOAT, 0, (const uint8_t*)&rFill, DAS_SHAPE1(0), DASUNITS_DIMENSIONLESS
+	);
+	if((pDs == NULL)||(pAry == NULL)||(DasDs_addAry(pDs, pAry) != DAS_OKAY))
+		return daserrf(nErr, "couldn't build the dataset");
+	dec_DasAry(pAry);
+	if(DasDs_makeFixedCodec(pDs, "amp", "real", "utf8", 5, 1, DASCODEC_WRITE) == NULL)
+		return daserrf(nErr, "codec refused");
+
+	float rVal = 12.0f;
+	DasAry_append(pAry, (const uint8_t*)&rVal, 1);
+	DasBuf* pBuf = new_DasBuf(256);
+	daslog_info("======== The ERROR line below is intentional ========");
+	das_errcode nRet = DasDs_encodeData(pDs, pBuf, 0);
+	if(nRet != DASERR_ENC)
+		return daserrf(nErr, "encodeData gave %d for a value wider than its field", nRet);
+
+	del_DasBuf(pBuf);
+	del_DasDesc((DasDesc*)pDs);
+	daserr_setDisp(nWasDisp);
+	daslog_info("Test 0e success. A text value wider than its fixed field is refused.");
+	return 0;
+}
+
 int main(int argc, char** argv)
 {
 	daslib_init(argv[0], DASERRDISP_EXIT, DASLOG_INFO, NULL);
@@ -211,6 +285,8 @@ int main(int argc, char** argv)
 	if(test_addary_refs(nErr) != 0) return nErr;
 	if(test_codec_counts(nErr) != 0) return nErr;
 	if(test_codec_for(nErr) != 0) return nErr;
+	if(test_hdr_no_extent(nErr) != 0) return nErr;
+	if(test_text_overflow(nErr) != 0) return nErr;
 	DasStream* pSd = NULL;
 	ptrdiff_t aShape[DASIDX_MAX] = DASIDX_INIT_UNUSED;
 	ptrdiff_t aAddr[DASIDX_MAX]   = DASIDX_INIT_BEGIN;

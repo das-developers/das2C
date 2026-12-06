@@ -520,7 +520,7 @@ das_errcode onPktData(DasPkt* pPdIn, int nPktId, void* ud)
 		g_bHasStartTime = true;
 	}
 	
-	long nCurBin = (rCurTime - g_rStartMicroSec)/g_rBinSzMicroSec;
+	long nCurBin = (long)floor((rCurTime - g_rStartMicroSec)/g_rBinSzMicroSec);
 	if(g_lbHasBinNo[nPktId]){
 		if(nCurBin != g_lnBin[nPktId])
 			if( (nRet = sendData(nPktId)) != 0) return nRet;

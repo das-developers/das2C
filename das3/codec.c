@@ -1994,61 +1994,50 @@ static das_errcode _DasCodec_printItems(
 	int nRowLen = 0;
 	bool bInHdr = uFlags & DASENC_IN_HDR;
 
-	/* Reals stage through a buffer; a declared field wider than the small vector
-	   spills to the codec's overflow buffer (the read side's _fixed_text_convert
-	   does the same; freed by fini_DasCodec). */
-	char sReal[64] = {'\0'};
-	char* pReal = sReal;
-	size_t uRealSz = sizeof(sReal);
-	if(pThis->nBufValSz > 63){
-		uRealSz = (size_t)pThis->nBufValSz + 1;
-		if(uRealSz > pThis->uOverflow){
-			if(pThis->pOverflow) free(pThis->pOverflow);
-			pThis->uOverflow = uRealSz * 2;
-			pThis->pOverflow = (char*)calloc(pThis->uOverflow, sizeof(char));
-			if(pThis->pOverflow == NULL){
-				pThis->uOverflow = 0;
-				return daserrf(DASERR_ENC,
-					"Couldn't allocate a %d byte fixed text value buffer", pThis->nBufValSz + 1
-				);
-			}
-		}
-		pReal = pThis->pOverflow;
-	}
+	/* A fixed width field holds one value plus its separator byte.  Values
+	   are capped to that so one that doesn't fit is caught here instead of
+	   running into the next field and mis-framing the packet. */
+	int nMax = ((pThis->nBufValSz > 1) && !bInHdr) ? (pThis->nBufValSz - 1) : 0;
+	int nOut = 0;   /* text length written, or -das_errcode */
+
+/* DasBuf_printf returns 0 or a positive code, flipped to fit nOut */
+#define _PRINT_VAL(...) \
+	nOut = (nMax > 0) ? DasBuf_printfN(pBuf, nMax, __VA_ARGS__) \
+	                  : -DasBuf_printf(pBuf, __VA_ARGS__)
 
 	for(int i = 0; i < nToWrite; ++i){
 		if(i > 0){ 
 			if(bInHdr&&(nRowLen > 100)){
 				if((cSep != ' ')&&(cSep != '\0'))
-					DasBuf_write(pBuf, &cSep, 1);
-				DasBuf_write(pBuf, "\n        ", 9);
+					if((nRet = DasBuf_write(pBuf, &cSep, 1)) != 0) return nRet;
+				if((nRet = DasBuf_write(pBuf, "\n        ", 9)) != 0) return nRet;
 				nRowLen = 0;
 			}
 			else{ 
-				DasBuf_write(pBuf, &cSep, 1); 
+				if((nRet = DasBuf_write(pBuf, &cSep, 1)) != 0) return nRet;
 			}
 		}
-		else{ if(bInHdr) DasBuf_write(pBuf, "        ", 8); }
+		else{ if(bInHdr && ((nRet = DasBuf_write(pBuf, "        ", 8)) != 0)) return nRet; }
 
 		/* Boolean glyph map: stream creator's fill -> '*', zero -> 'F', else 'T'.
 		   One byte wide; the loop's separator handling supplies the trailing pad. */
 		if(pThis->uProc & DASENC_BOOL){
 			uint8_t u = *((const uint8_t*)(pItem0 + i*uSzEa));
 			char c = (u == *((const uint8_t*)dasvt_fill(vt))) ? '*' : ((u != 0) ? 'T' : 'F');
-			DasBuf_write(pBuf, &c, 1);
+			if((nRet = DasBuf_write(pBuf, &c, 1)) != 0) return nRet;
 			nRowLen += nRoughOutEa;
 			continue;
 		}
 
 		switch(vt){
-		case DASVT_UBYTE:  DasBuf_printf(pBuf, pThis->sOutFmt, *(pItem0 + i) ); break;
-		case DASVT_BYTE:   DasBuf_printf(pBuf, pThis->sOutFmt, *((uint8_t*   )(pItem0 + i)) ); break;
-		case DASVT_USHORT: DasBuf_printf(pBuf, pThis->sOutFmt, *((uint16_t*)(pItem0 + i*uSzEa)) ); break;
-		case DASVT_SHORT:  DasBuf_printf(pBuf, pThis->sOutFmt,  *((int16_t*)(pItem0 + i*uSzEa)) ); break;
-		case DASVT_UINT:   DasBuf_printf(pBuf, pThis->sOutFmt, *((uint32_t*)(pItem0 + i*uSzEa)) ); break;
-		case DASVT_INT:    DasBuf_printf(pBuf, pThis->sOutFmt,  *((int32_t*)(pItem0 + i*uSzEa)) ); break;
-		case DASVT_ULONG:  DasBuf_printf(pBuf, pThis->sOutFmt, *((uint64_t*)(pItem0 + i*uSzEa)) ); break;
-		case DASVT_LONG:   DasBuf_printf(pBuf, pThis->sOutFmt,  *((int64_t*)(pItem0 + i*uSzEa)) ); break;
+		case DASVT_UBYTE:  _PRINT_VAL(pThis->sOutFmt, *(pItem0 + i) ); break;
+		case DASVT_BYTE:   _PRINT_VAL(pThis->sOutFmt, *((uint8_t*   )(pItem0 + i)) ); break;
+		case DASVT_USHORT: _PRINT_VAL(pThis->sOutFmt, *((uint16_t*)(pItem0 + i*uSzEa)) ); break;
+		case DASVT_SHORT:  _PRINT_VAL(pThis->sOutFmt,  *((int16_t*)(pItem0 + i*uSzEa)) ); break;
+		case DASVT_UINT:   _PRINT_VAL(pThis->sOutFmt, *((uint32_t*)(pItem0 + i*uSzEa)) ); break;
+		case DASVT_INT:    _PRINT_VAL(pThis->sOutFmt,  *((int32_t*)(pItem0 + i*uSzEa)) ); break;
+		case DASVT_ULONG:  _PRINT_VAL(pThis->sOutFmt, *((uint64_t*)(pItem0 + i*uSzEa)) ); break;
+		case DASVT_LONG:   _PRINT_VAL(pThis->sOutFmt,  *((int64_t*)(pItem0 + i*uSzEa)) ); break;
 		case DASVT_FLOAT:
 		case DASVT_DOUBLE:{
 			/* A header is free XML text with no fixed column, so print reals with
@@ -2059,31 +2048,35 @@ static das_errcode _DasCodec_printItems(
 			const char* sFmt = bInHdr ? ((vt == DASVT_FLOAT) ? "%.7g" : "%.15g")
 			                          : pThis->sOutFmt;
 			if(vt == DASVT_FLOAT)
-				snprintf(pReal, uRealSz, sFmt,  (double) *((float*  )(pItem0 + i*uSzEa)));
+				_PRINT_VAL(sFmt, (double) *((float*  )(pItem0 + i*uSzEa)));
 			else
-				snprintf(pReal, uRealSz, sFmt,  *((double*  )(pItem0 + i*uSzEa)));
-			DasBuf_write(pBuf, pReal, strlen(pReal));
+				_PRINT_VAL(sFmt, *((double*  )(pItem0 + i*uSzEa)));
 			break;
 		}
 
 		case DASVT_TIME:
 			dt = *((DasTime*)(pItem0 + i*uSzEa));
 			/* why this works... extra arguments are ignored if format string doesn't mention them :-) */
-			DasBuf_printf(pBuf, pThis->sOutFmt, dt.year, dt.month, dt.mday, dt.hour, dt.minute, dt.second);
+			_PRINT_VAL(pThis->sOutFmt, dt.year, dt.month, dt.mday, dt.hour, dt.minute, dt.second);
 			break;
 		default:
 			return daserrf(DASERR_ENC, "Guess I forgot about '%s'", dasvt_name(vt));
 		}
+
+		if(nOut < 0) return -nOut;
+		if((nMax > 0) && (nOut > nMax))
+			return daserrf(DASERR_ENC, "A value of array %s needs %d bytes as text, its "
+				"field holds %d.  Stopping instead of writing a mis-framed packet.",
+				DasAry_id(pThis->pAry), nOut, nMax
+			);
 		nRowLen += nRoughOutEa;
 	}
+#undef _PRINT_VAL
 
 	/* Space to next thing */
 	if(uFlags & DASENC_PKT_LAST)
-		DasBuf_write(pBuf, "\n", 1);
-	else
-		DasBuf_write(pBuf, &cSep, 1);
-
-	return DAS_OKAY;
+		return DasBuf_write(pBuf, "\n", 1);
+	return DasBuf_write(pBuf, &cSep, 1);
 }
 
 /* Main Encoder ************************************************************ */

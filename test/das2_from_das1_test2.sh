@@ -6,6 +6,13 @@
 # like asking for trouble.
 
 
+# make exports MD5SUM; find one when the script is run by hand
+if [ -z "$MD5SUM" ]; then
+	if   command -v md5sum >/dev/null 2>&1; then MD5SUM="md5sum"
+	elif command -v md5    >/dev/null 2>&1; then MD5SUM="md5"
+	else echo " Result: FAILED (no md5sum/md5 found)"; exit 5; fi
+fi
+
 echo "Testing: Das1 To Das2 Stream conversion - TCA Dataset"
 
 echo "   exec: ./$1/das2_from_das1 ${PWD}/examples/ex02_galileo_sys3.dsdf 86400 1996-09-01 1996-11-02 | ./$1/das2_ascii -r 4 -s 3 > $1/ex02_galileo_sys3.d2t"
