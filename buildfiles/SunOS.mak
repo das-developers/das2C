@@ -368,6 +368,8 @@ test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 	@$(BD)/TestHttp
 	@echo "INFO: Running unit test for exception names and out-of-band writers, $(BD)/TestOob..."
 	@$(BD)/TestOob
+	@echo "INFO: Running unit test for library calls from several threads, $(BD)/TestThreads..."
+	@$(BD)/TestThreads
 	@echo "INFO: --- golden-file comparisons (a mismatch here stops only the goldens) ---"
 	env DIFFCMD=gdiff test/das1_fxtime_test.sh $(BD)  # test/das1_fxtime_output.txt (no stream fixture)
 	test/das2_ascii_test1.sh $(BD)          # examples/ex04_voyager_pws_sa.d2s -> .d2t
@@ -499,9 +501,12 @@ dev_install:bin_install $(DESTDIR)$(INST_NAT_LIB)/$(TARG).a $(INST_HDRS)
 # Documentation ##############################################################
 doc:$(BD)/html
 
+# The version shown in the docs, from the one place it is kept
+DOC_VER=$(shell sed -n 's/.*"version-string": *"\([^"]*\)".*/\1/p' vcpkg.json)
+
 $(BD)/html:$(BD) $(BD)/$(TARG).a
 	@cd $(BD)
-	(cat Doxyfile; echo "HTML_OUTPUT = $@ ") | doxygen -
+	(cat Doxyfile; echo "HTML_OUTPUT = $@ "; echo "PROJECT_NUMBER = $(DOC_VER)") | doxygen -
 
 install_doc:$(INST_DOC)/das2C
 

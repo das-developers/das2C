@@ -22,8 +22,8 @@
  *
  * das3 blocks (.d3b, .d3t) pass through as bytes.  Interior blocks are not
  * decoded at all; only the first and last block, the ones that can straddle
- * the range, decode records to test their time tags.  A packet is one
- * record (Dude, 2026-12-05), so no packet is ever split or re-encoded.
+ * the range, decode records to test their time tags.  Cache blocks hold
+ * one record per packet, so no packet is split or re-encoded.
  * Dataset headers repeat in every block; one byte identical to the last
  * header sent on its packet ID is dropped, any other is sent as a
  * redefinition of that ID.  Packet IDs are not renumbered.

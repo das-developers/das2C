@@ -8,7 +8,7 @@ if desired.
 Newest release first.
 
 
-## 3.0.10 - unreleased
+## 3.0.10 - 2026-12-06
 
 ### Fixes
 
@@ -21,6 +21,15 @@ Newest release first.
 
 - A dataset header with an unused index triggers an error. It used to
   be written with a negative size, `*;-3`.
+
+- Text time values parse about four times faster.  The current year was
+  looked up for every time string, and with `TZ` unset that meant a check
+  of `/etc/localtime` each time.  It is now looked up only for a string
+  that has no year.
+
+- Time strings can be parsed from more than one thread at once.  The parser
+  used `strtok`, which shares its position between threads, so a parse could
+  continue in another thread's string and return the wrong time.
 
 ### Behavior
 
@@ -82,10 +91,16 @@ Newest release first.
 - `make test_net` also builds small caches from live servers with
   `das_fetch` and `das3_bin_avgsec`, and checks that `das3_cache_rdr`
   plays them back the same as a single fetch.
-  
+
 - The base tests, `make test`, `nmake test_main` and `ctest -L main`, merge
   a small saved das3 cache with `das3_cache_rdr` and reduce it with
   `das3_bin_avgsec`, no network needed.
+
+- TestThreads, new: library calls made from several threads at once.  It
+  starts with time string parsing.  Not in the emscripten build.
+
+- macOS `make test` builds the utilities before using them, and runs
+  TestDesc as the Linux build does.
 
 
 ## 3.0.9 - 2026-11-30

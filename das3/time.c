@@ -112,7 +112,21 @@ void DasTime_clear(DasTime* pDt)
 }
   
 /* ************************************************************************* */
-  
+/* strtok without its hidden static, the caller keeps the position, so time
+   strings can be parsed from more than one thread.  Same rules as strtok:
+   runs of delimiters are skipped and no empty tokens are returned. */
+static char* _nextTok(char** ppNext, const char* sDelim)
+{
+	char* p = *ppNext + strspn(*ppNext, sDelim);
+	if(*p == '\0'){ *ppNext = p; return NULL; }
+	char* pEnd = p + strcspn(p, sDelim);
+	if(*pEnd != '\0') *pEnd++ = '\0';
+	*ppNext = pEnd;
+	return p;
+}
+
+/* ************************************************************************* */
+
 static int _parsetime (
    const char *string, int *year, int *month, int *day_month, int *day_year,
    int *hour, int *minute, double *second
@@ -132,7 +146,7 @@ static int _parsetime (
   int hold;
   int leap;
 
-  /* s is a scratch copy that strtok and the radix fix-up write into, so it
+  /* s is a scratch copy that _nextTok and the radix fix-up write into, so it
      must be terminated.  Over-long input is refused rather than truncated: a
      truncated copy can still parse, just to the wrong time.  memchr instead of
      strlen so the check never scans past the buffer size. */
@@ -184,11 +198,10 @@ static int _parsetime (
     }
   }
 
-  /* default to current year */
-
-  if (time (&curtime) == (time_t)(-1)) return -1;
-  if (!(curtm = localtime (&curtime))) return -1;
-  *year = curtm->tm_year + 1900;
+  /* The current year is filled in after the tokens, only if none was given.
+     localtime() can stat /etc/localtime on every call, which was most of the
+     cost of reading text time tags. */
+  *year = 0;
   *month = 0;
   *day_month = 0;
   *day_year = 0;
@@ -196,9 +209,10 @@ static int _parsetime (
   *minute = 0;
   *second = 0.0;
 
-  if (!(tok[0] = strtok (s, delimiters))) return -1;
+  char *next = s;
+  if (!(tok[0] = _nextTok (&next, delimiters))) return -1;
 
-  for (n = 1; n < 10 && (tok[n] = strtok ((char *)0, delimiters)); n++);
+  for (n = 1; n < 10 && (tok[n] = _nextTok (&next, delimiters)); n++);
 
   want[DATE] = want[YEAR] = want[MONTH] = want[DAY] = 1;
   hold = 0;
@@ -386,6 +400,13 @@ static int _parsetime (
 
   if (*month > 12) return -1;
   if (*month && !*day_month) *day_month = 1;
+
+  /* default to current year */
+  if (want[YEAR]) {
+    if (time (&curtime) == (time_t)(-1)) return -1;
+    if (!(curtm = localtime (&curtime))) return -1;
+    *year = curtm->tm_year + 1900;
+  }
 
   leap = *year & 3 ? 0 : (*year % 100 ? 1 : (*year % 400 ? 0 : 1));
 

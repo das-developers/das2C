@@ -37,6 +37,7 @@ PROJECT_NAME           = das2C
 # The PROJECT_NUMBER tag can be used to enter a project or revision number. This
 # could be handy for archiving the generated documentation or if some version
 # control system is used.
+# Left blank here, the doc targets and docs.yml fill it in from vcpkg.json.
 
 PROJECT_NUMBER         =
 

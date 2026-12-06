@@ -30,9 +30,13 @@ jobs:
         run: sudo apt-get -y install doxygen graphviz
 
       # The Doxyfile leaves OUTPUT_DIRECTORY blank (writes ./html); pin it
-      # so the upload path below does not depend on the cwd.
+      # so the upload path below does not depend on the cwd.  PROJECT_NUMBER
+      # comes from vcpkg.json, the one place the version is kept.
       - name: Run doxygen
-        run: ( cat Doxyfile; echo "OUTPUT_DIRECTORY = ${RUNNER_TEMP}/dox" ) | doxygen -
+        run: |
+          ver=$(sed -n 's/.*"version-string": *"\([^"]*\)".*/\1/p' vcpkg.json)
+          ( cat Doxyfile; echo "OUTPUT_DIRECTORY = ${RUNNER_TEMP}/dox"
+            echo "PROJECT_NUMBER = $ver" ) | doxygen -
 
       - uses: actions/upload-pages-artifact@v5
         with:

@@ -24,6 +24,11 @@
 
 #define _POSIX_C_SOURCE 200809L   /* mkdtemp() */
 
+/* With a POSIX level set, macOS hides mkdtemp() unless asked */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
+
 #include <stdio.h>
 #include <inttypes.h>
 #include <string.h>

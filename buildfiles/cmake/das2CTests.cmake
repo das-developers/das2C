@@ -75,6 +75,7 @@ _das_test(TestCat main TestCat)
 _das_test(TestSource main TestSource)
 _das_test(TestHttp main TestHttp)
 _das_test(TestOob main TestOob)
+_das_test(TestThreads main TestThreads)
 _das_redir(das3_csv_varlen main
 	IN examples/ex21_tracers_cdpu_status.d3b OUT "${_bd}/ex21_tracers_cdpu_status.csv"
 	$<TARGET_FILE:das3_csv>

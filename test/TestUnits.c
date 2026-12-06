@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <time.h>
 
 #include <das3/core.h>
 
@@ -402,6 +403,25 @@ int main(int argc, char** argv) {
 			printf("ERROR: Test 37 Failed, 2-digit year 97 parsed as %04d, expected "
 			       "1997 (century fixup lost)\n", dt.year);
 			return 15;
+		}
+
+		/* No year in the string: the current local year, looked up only then.
+		   A time after a year-less date needs the 'T', "Feb 3 12:30" is refused. */
+		time_t tNow = time(NULL);
+		int nYear = localtime(&tNow)->tm_year + 1900;
+		const char* aNoYear[] = {"Feb 3", "02-03T12:30"};
+		const int aHour[] = {0, 12};
+		const int aMin[]  = {0, 30};
+		for(int i = 0; i < 2; ++i){
+			DasTime_clear(&dt);
+			if(!DasTime_fromStr(&dt, aNoYear[i]) || (dt.year != nYear) ||
+			   (dt.month != 2) || (dt.mday != 3) || (dt.hour != aHour[i]) ||
+			   (dt.minute != aMin[i])){
+				printf("ERROR: Test 37 Failed, '%s' parsed as %04d-%02d-%02dT%02d:%02d, "
+				       "expected %04d-02-03T%02d:%02d\n", aNoYear[i], dt.year, dt.month,
+				       dt.mday, dt.hour, dt.minute, nYear, aHour[i], aMin[i]);
+				return 15;
+			}
 		}
 	}
 
