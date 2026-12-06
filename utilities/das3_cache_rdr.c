@@ -20,10 +20,16 @@
  * unchanged: one stream out of many block files, repeated headers
  * dropped, packet IDs reconciled, records trimmed to the request range.
  *
+ * das3 blocks (.d3b, .d3t) pass through as bytes.  Interior blocks are not
+ * decoded at all; only the first and last block, the ones that can straddle
+ * the range, decode records to test their time tags.  A packet is one
+ * record (Dude, 2026-12-05), so no packet is ever split or re-encoded.
+ * Dataset headers repeat in every block; one byte identical to the last
+ * header sent on its packet ID is dropped, any other is sent as a
+ * redefinition of that ID.  Packet IDs are not renumbered.
+ *
  * Limits (all exit loudly, nothing is silent):
  *   - time coordinate only; --coord is reserved but refused
- *   - das2 stream blocks only (.d2s); das3 block merging needs the
- *     dataset-level API
  */
 
 #define _POSIX_C_SOURCE 200112L
@@ -33,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 #ifdef _WIN32
 #define PATH_MAX 260
@@ -223,7 +230,7 @@ static int _parseProp(const char* sArg, bool bDas2, prop_arg_t* pProp)
 			(strcmp(pProp->sType, "integerRange") == 0)||
 			((strcmp(pProp->sType, "realRange") == 0) && !bUnits)||
 			((strcmp(pProp->sType, "realArray") == 0) && bUnits))
-			return daserrf(P_ERR, "The cache files are das2 (.d2s), and das2 "
+			return daserrf(P_ERR, "The cache files are das2 (.d2s, .d2t), and das2 "
 				"headers have no type for '-p %s'.  They lack string and integer "
 				"arrays, integer ranges, real ranges without units and real "
 				"arrays with units.", sArg);
@@ -256,7 +263,22 @@ static int _setProps(DasDesc* pDesc, prop_arg_t* aProps, int nProps, int nStd)
 /* ************************************************************************* */
 /* Stream merge state, carried over from das2_cache_rdr.c                   */
 
+/* das3 only, one per output packet ID.  Lives for the whole run, while the
+   datasets it describes are deleted with each block's input stream. */
+typedef struct ds_state {
+	int nPktId;
+	uint8_t* pHdr;       /* last header sent on this ID */
+	size_t uHdr;
+	DasAry* pTime;       /* record time tags in the current block, NULL if untimed */
+	uint8_t* pLast;      /* untimed datasets: last payload sent */
+	size_t uLast;
+	bool bLast;
+	struct ds_state* pNext;
+} ds_state_t;
+
 typedef struct handler_data {
+	bool bDas3;
+	bool bEdge;          /* the current block may straddle the range */
 	bool bHdrSent;
 	int nPktsSent;
 	double rBeg;        /* request begin, us2000, widen applied   */
@@ -270,25 +292,218 @@ typedef struct handler_data {
 	prop_arg_t* aProps; /* from -p, override the block header's */
 	int nProps;
 	int nStd;           /* DASPROP_DAS2 or _DAS3 */
+	const char* sFile;  /* block being read, for messages */
+	ds_state_t* pStates;
+	DasBuf* pHdrBuf;    /* das3 headers encoded for comparison */
+	DasBuf* pHold;      /* das3 edge block payload awaiting its time test */
+	ds_state_t* pHeld;  /* whose payload pHold has, NULL for none */
 } handler_data_t;
 
 
 das_errcode onStreamHdr(DasStream* pSdIn, void* vpHDat)
 {
 	handler_data_t* pHDat = (handler_data_t*)vpHDat;
-	DasDesc* pSdOut = (DasDesc*)(pHDat->pSdOut);
 
-	if(!pHDat->bHdrSent){
-		DasDesc_copyIn(pSdOut, (DasDesc*)pSdIn);
-		das_errcode nRet = _setProps(pSdOut, pHDat->aProps, pHDat->nProps, pHDat->nStd);
-		if(nRet != 0) return nRet;
+	/* The writer's header dialect is fixed by the extension, and a das3
+	   reader would up-convert a das2 block without complaint */
+	das_streamver nWant = pHDat->bDas3 ? DASSTREAMVER_3_0 : DASSTREAMVER_2_2;
+	if(DasStream_ver(pSdIn) != nWant)
+		return daserrf(P_ERR, "%s is a das v%s stream, the file extension says v%s",
+			pHDat->sFile, DasStream_verToStr(DasStream_ver(pSdIn)),
+			DasStream_verToStr(nWant));
 
-		nRet = DasIO_writeStreamDesc(pHDat->pOut, pHDat->pSdOut);
-		if(nRet != 0) return nRet;
-		pHDat->bHdrSent = true;
+	if(pHDat->bHdrSent) return DAS_OKAY;
+
+	/* das3 stream headers also carry frames, so copy the whole thing */
+	if(pHDat->bDas3){
+		DasStream* pSdOut = new_DasStream_copy(pSdIn);
+		if(pSdOut == NULL) return P_ERR;
+		del_DasDesc((DasDesc*)pHDat->pSdOut);
+		pHDat->pSdOut = pSdOut;
 	}
-	return 0;
+	else
+		DasDesc_copyIn((DasDesc*)pHDat->pSdOut, (DasDesc*)pSdIn);
+
+	das_errcode nRet = _setProps((DasDesc*)pHDat->pSdOut, pHDat->aProps,
+		pHDat->nProps, pHDat->nStd);
+	if(nRet != DAS_OKAY) return nRet;
+
+	if((nRet = DasIO_writeStreamDesc(pHDat->pOut, pHDat->pSdOut)) != DAS_OKAY)
+		return nRet;
+	pHDat->bHdrSent = true;
+	return DAS_OKAY;
 }
+
+/* ************************************************************************* */
+/* das3 blocks                                                               */
+
+/* The array of record time tags for the range test: the dimension named
+   for the RANGE coordinate, else one with that physDim, then its reference
+   variable (records of offsets, as in waveforms) else its center.  A
+   dataset with no such dimension is untimed. */
+static das_errcode _timeAry(DasDs* pDs, const char* sFile, DasAry** ppAry)
+{
+	*ppAry = NULL;
+	size_t uDims = DasDs_numDims(pDs, DASDIMTYPE_COORD);
+	DasDim* pDim = NULL;
+	for(int iPass = 0; (iPass < 2) && (pDim == NULL); ++iPass){
+		for(size_t u = 0; u < uDims; ++u){
+			DasDim* p = DasDs_dimAt(pDs, u, DASDIMTYPE_COORD);
+			const char* s = (iPass == 0) ? DasDim_name(p) : DasDim_physDim(p);
+			if((s != NULL) && (strcmp(s, "time") == 0)){ pDim = p; break; }
+		}
+	}
+	if(pDim == NULL) return DAS_OKAY;
+
+	const char* aRoles[2] = {DASDIM_ROLE_REF, DASDIM_ROLE_CENTER};
+	for(int i = 0; i < 2; ++i){
+		DasVar* pVar = DasDim_var(pDim, aRoles[i]);
+		if(pVar == NULL) continue;
+		DasAry* pAry = DasVar_ary(pVar);
+		if(pAry == NULL) continue;
+		if((DasAry_vt(pAry) != DASVT_TIME) && !DasUnits_isTimePoint(DasAry_units(pAry)))
+			continue;
+
+		/* Values must arrive in the packets, one per record */
+		DasCodec* pCodec;
+		int nItems;
+		if(DasDs_codecFor(pDs, DasAry_id(pAry), &pCodec, &nItems) != 1) continue;
+		*ppAry = pAry;
+		return DAS_OKAY;
+	}
+	return daserrf(P_ERR, "Dataset %s in %s has a time coordinate, but no "
+		"reference or center times in its packets to trim records by",
+		DasDs_name(pDs), sFile);
+}
+
+static double _readTime(const DasAry* pAry, ptrdiff_t iRec)
+{
+	ptrdiff_t nVals = 0;
+	const uint8_t* pVal = DasAry_valsIn(pAry, DasAry_vt(pAry), 1, &iRec, &nVals);
+	if((pVal == NULL) || (nVals < 1)) return NAN;
+	const uint8_t* pFill = DasAry_fill(pAry);
+	if((pFill != NULL) && (memcmp(pVal, pFill, DasAry_valSize(pAry)) == 0))
+		return NAN;
+
+	if(DasAry_vt(pAry) == DASVT_TIME)
+		return DasTime_toPoint((const DasTime*)pVal, DASUNITS_US2000);
+	double rVal = NAN;
+	daset_toDouble((das_et)DasAry_vt(pAry), pVal, &rVal);
+	return DasUnits_convert(rVal, DasAry_units(pAry), DASUNITS_US2000);
+}
+
+das_errcode onDs(DasDs* pDs, int nPktId, void* vpHDat)
+{
+	handler_data_t* pHDat = (handler_data_t*)vpHDat;
+	das_errcode nRet;
+
+	ds_state_t* pSt = pHDat->pStates;
+	while((pSt != NULL) && (pSt->nPktId != nPktId)) pSt = pSt->pNext;
+	if(pSt == NULL){
+		if((pSt = (ds_state_t*)calloc(1, sizeof(ds_state_t))) == NULL)
+			return daserr(P_ERR, "Out of memory");
+		pSt->nPktId = nPktId;
+		pSt->pNext = pHDat->pStates;
+		pHDat->pStates = pSt;
+	}
+	DasDesc_setUser((DasDesc*)pDs, pSt);
+
+	if((nRet = _timeAry(pDs, pHDat->sFile, &(pSt->pTime))) != DAS_OKAY)
+		return nRet;
+
+	DasBuf_reset(pHDat->pHdrBuf);
+	if((nRet = DasDs_encodeHdr(pDs, pHDat->pHdrBuf)) != DAS_OKAY) return nRet;
+	size_t uLen = 0;
+	const uint8_t* pHdr = DasBuf_data(pHDat->pHdrBuf, &uLen);
+	if((pSt->pHdr != NULL) && (uLen == pSt->uHdr) && (memcmp(pHdr, pSt->pHdr, uLen) == 0))
+		return DAS_OKAY;
+
+	free(pSt->pHdr);
+	if((pSt->pHdr = (uint8_t*)malloc(uLen)) == NULL)
+		return daserr(P_ERR, "Out of memory");
+	memcpy(pSt->pHdr, pHdr, uLen);
+	pSt->uHdr = uLen;
+	pSt->bLast = false;   /* a new definition, its first record always goes */
+
+	return DasIO_writeDesc(pHDat->pOut, (DasDesc*)pDs, nPktId);
+}
+
+static das_errcode _sendBytes(handler_data_t* pHDat, int nPktId, const uint8_t* pData, size_t uLen)
+{
+	das_errcode nRet = DasIO_writePktBytes(pHDat->pOut, nPktId, pData, uLen);
+	if(nRet == DAS_OKAY) pHDat->nPktsSent += 1;
+	return nRet;
+}
+
+das_errcode onRawData(DasDesc* pDesc, const DasBuf* pBuf, int nPktId, void* vpHDat)
+{
+	handler_data_t* pHDat = (handler_data_t*)vpHDat;
+	ds_state_t* pSt = (ds_state_t*)DasDesc_user(pDesc);
+	if((DasDesc_type(pDesc) != DASDESCTYPE_DS) || (pSt == NULL))
+		return daserrf(P_ERR, "Data for packet ID %d in %s has no dataset header",
+			nPktId, pHDat->sFile);
+
+	size_t uLen = 0;
+	const uint8_t* pData = DasBuf_data(pBuf, &uLen);
+
+	/* Tables and other records with no time repeat in every block, send
+	   them once and again only when they change */
+	if(pSt->pTime == NULL){
+		if(pSt->bLast && (uLen == pSt->uLast) && (memcmp(pData, pSt->pLast, uLen) == 0))
+			return DAS_OKAY;
+		uint8_t* pNew = (uint8_t*)realloc(pSt->pLast, uLen ? uLen : 1);
+		if(pNew == NULL) return daserr(P_ERR, "Out of memory");
+		memcpy(pNew, pData, uLen);
+		pSt->pLast = pNew;
+		pSt->uLast = uLen;
+		pSt->bLast = true;
+		return _sendBytes(pHDat, nPktId, pData, uLen);
+	}
+
+	if(!pHDat->bEdge)
+		return _sendBytes(pHDat, nPktId, pData, uLen);
+
+	/* Held for onDsData, which runs after the decode */
+	DasBuf_reset(pHDat->pHold);
+	das_errcode nRet = DasBuf_write(pHDat->pHold, pData, uLen);
+	if(nRet != DAS_OKAY) return nRet;
+	pHDat->pHeld = pSt;
+	return DAS_OKAY;
+}
+
+/* Edge blocks only */
+das_errcode onDsData(DasDs* pDs, int nPktId, void* vpHDat)
+{
+	handler_data_t* pHDat = (handler_data_t*)vpHDat;
+	ds_state_t* pSt = (ds_state_t*)DasDesc_user((DasDesc*)pDs);
+	if(pSt->pTime == NULL) return DAS_OKAY;
+	if(pHDat->pHeld != pSt)
+		return daserrf(P_ERR, "Logic error, no payload held for packet ID %d", nPktId);
+	pHDat->pHeld = NULL;
+
+	/* A record with no usable time tag can't be placed in the range, it
+	   counts as outside */
+	ptrdiff_t nRecs = (ptrdiff_t)DasAry_lengthIn(pSt->pTime, 0, NULL);
+	ptrdiff_t nIn = 0;
+	for(ptrdiff_t iRec = 0; iRec < nRecs; ++iRec){
+		double rTime = _readTime(pSt->pTime, iRec);
+		if(isfinite(rTime) && (rTime >= pHDat->rBeg) && (rTime < pHDat->rEnd))
+			++nIn;
+	}
+	if(nIn == 0) return DAS_OKAY;
+	if(nIn < nRecs)
+		return daserrf(P_ERR, "A packet for dataset %s in %s holds %td records, "
+			"%td inside the range and %td outside.  Packets are sent whole, so "
+			"cache blocks need one record per packet.", DasDs_name(pDs),
+			pHDat->sFile, nRecs, nIn, nRecs - nIn);
+
+	size_t uLen = 0;
+	const uint8_t* pData = DasBuf_data(pHDat->pHold, &uLen);
+	return _sendBytes(pHDat, nPktId, pData, uLen);
+}
+
+/* ************************************************************************* */
+/* das2 blocks                                                               */
 
 das_errcode onPktHdr(DasStream* pSdIn, DasPkt* pPdIn, int nPktId, void* vpHDat)
 {
@@ -427,9 +642,13 @@ void prnHelp(void)
 "\n"
 "                '/data/cache/cassini/rpws/survey/$Y/$m/$Y-$m-$d.d2s'\n"
 "\n"
-"             The file extension gives the stream format: .d2s for das2\n"
-"             streams, .d3b for das3 streams.  All the files matched by one\n"
-"             TEMPLATE must be in the same format.\n"
+"             Each file holds one step of the last $ code in the path: one\n"
+"             day for the template above, one hour if it ended in $H, and\n"
+"             so on.\n"
+"\n"
+"             The file extension gives the stream format: .d2s or .d2t for\n"
+"             das2 streams, .d3b or .d3t for das3 streams.  All the files\n"
+"             matched by one TEMPLATE must be in that format.\n"
 "\n"
 "   RANGE     The range to output, written COORD:BEG,END.  COORD names the\n"
 "             coordinate the cache is organized by; only \"time\" is\n"
@@ -465,7 +684,7 @@ void prnHelp(void)
 "\n"
 "             Separate array items with ';' instead when an item contains a\n"
 "             comma.  das2 streams have no string or integer arrays, so\n"
-"             those types are refused when TEMPLATE names .d2s files.  A\n"
+"             those types are refused when TEMPLATE names das2 files.  A\n"
 "             VALUE that does not parse as TYPE is an error.\n"
 "\n"
 "   --coord DEF\n"
@@ -479,7 +698,13 @@ void prnHelp(void)
 "   The das stream goes to standard output, progress and error messages go to\n"
 "   standard error.  The stream header is taken from the first cache file\n"
 "   read.  das3_cache_rdr adds nothing to it except the properties given\n"
-"   with -p.\n"
+"   with -p.  Comments and progress messages in the cache files are not\n"
+"   passed on.\n"
+"\n"
+"   Every das3 cache file repeats its dataset headers.  A header is sent\n"
+"   once, and again only if a later file defines that packet ID\n"
+"   differently.  Datasets without a time coordinate are not trimmed, but\n"
+"   a record that repeats the last one sent for its dataset is dropped.\n"
 "\n"
 "   If no records fall inside the range, including when no cache files match\n"
 "   at all, the output is a valid stream that ends with a \"no data in\n"
@@ -487,8 +712,10 @@ void prnHelp(void)
 "\n"
 "EXIT STATUS\n"
 "   0 on success, including when the range held no data.  Nonzero for a bad\n"
-"   command line, or for a cache file that can't be read or is not a valid\n"
-"   das stream.\n"
+"   command line, or for a cache file that can't be read, is not a valid\n"
+"   das stream, or is not the stream version its extension says.  Also\n"
+"   nonzero if one data packet holds records on both sides of BEG or END,\n"
+"   since packets are passed on whole.\n"
 "\n"
 "LIMITATIONS\n"
 "   Missing cache files are not reported.  Only the files that exist are\n"
@@ -598,10 +825,13 @@ int main(int argc, char* argv[])
 		return daserrf(P_ERR,
 			"Coordinate '%s' is not implemented, only time (see --coord)", sCoord);
 
+	/* Text and binary blocks read the same way, only the version matters */
 	size_t uLen = strlen(sTplt);
-	if((uLen > 4) && (strcmp(sTplt + uLen - 4, ".d3b") == 0))
-		return daserrf(P_ERR, "das3 block merging is not implemented yet");
-	bool bDas2 = true;
+	const char* sExt = (uLen > 4) ? sTplt + uLen - 4 : "";
+	bool bDas2 = (strcmp(sExt, ".d2s") == 0)||(strcmp(sExt, ".d2t") == 0);
+	if(!bDas2 && (strcmp(sExt, ".d3b") != 0) && (strcmp(sExt, ".d3t") != 0))
+		return daserrf(P_ERR, "Can't tell the stream format of '%s', TEMPLATE "
+			"must end in .d2s, .d2t, .d3b or .d3t", sTplt);
 
 	/* Parse all properties before anything is written */
 	prop_arg_t aProps[PROP_MAX];
@@ -642,11 +872,12 @@ int main(int argc, char* argv[])
 
 	/* Merge whatever matched into one output stream */
 	handler_data_t hdat = {0};
+	hdat.bDas3 = !bDas2;
 	hdat.rBeg = rBeg;
 	hdat.rEnd = rEnd;
 	hdat.sBeg = sBeg;
 	hdat.sEnd = sEnd;
-	hdat.pOut = new_DasIO("das3_cache_rdr", new_DasXport_stdout(), NULL);
+	hdat.pOut = new_DasIO("das3_cache_rdr", new_DasXport_stdout(), bDas2 ? NULL : "3");
 	hdat.pSdOut = new_DasStream();
 	hdat.aProps = aProps;
 	hdat.nProps = nProps;
@@ -663,12 +894,26 @@ int main(int argc, char* argv[])
 		return 0;
 	}
 
-	DasIOProc proc;
+	/* das3 interior blocks get no data handler, so DasIO skips decoding them.
+	   Comments are not handled, so they are dropped. */
+	DasIOProc proc, procEdge;
 	init_DasIOProc(&proc, &hdat);
 	proc.onStream = onStreamHdr;
-	proc.onPkt = onPktHdr;
-	proc.onPktData = onPktData;
 	proc.onClose = onIgnoreExcept;
+	if(bDas2){
+		proc.onPkt = onPktHdr;
+		proc.onPktData = onPktData;
+	}
+	else{
+		proc.onDs = onDs;
+		proc.onRawData = onRawData;
+		hdat.pHdrBuf = new_DasBuf_elastic(16384, 16777216);
+		hdat.pHold = new_DasBuf_elastic(16384, 268435456);
+		if((hdat.pHdrBuf == NULL)||(hdat.pHold == NULL))
+			return daserr(P_ERR, "Out of memory");
+	}
+	procEdge = proc;
+	if(!bDas2) procEdge.onDsData = onDsData;
 
 	int nRet = 0;
 	DasIO* pIn = NULL;
@@ -678,10 +923,17 @@ int main(int argc, char* argv[])
 		daslog_infof("Reading: %s", ppFiles[u]);
 		pIn = new_DasIO("das3_cache_rdr",
 		                new_DasXport_file(ppFiles[u], "r"), NULL);
-		if(pIn == NULL)
-			continue;
+		if(pIn == NULL){
+			nRet = daserrf(P_ERR, "Can't open %s", ppFiles[u]);
+			break;
+		}
+		/* Mixed for das2 so that a das3 file reaches the version check in
+		   onStreamHdr, instead of failing in the das2 header parser */
+		DasIO_setModel(pIn, bDas2 ? DASIOMODEL_MIXED : DASIOMODEL_V3);
 
-		DasIO_addProc(pIn, &proc);
+		hdat.sFile = ppFiles[u];
+		hdat.bEdge = (u == 0) || (u == uFiles - 1);
+		DasIO_addProc(pIn, hdat.bEdge ? &procEdge : &proc);
 		if((nRet = DasIO_readAll(pIn)) != 0) break;
 	}
 	if(pIn != NULL) del_DasIO(pIn);
@@ -692,6 +944,15 @@ int main(int argc, char* argv[])
 
 	DasIO_close(hdat.pOut);
 	if(hdat.pBuf) del_DasBuf(hdat.pBuf);
+	if(hdat.pHdrBuf) del_DasBuf(hdat.pHdrBuf);
+	if(hdat.pHold) del_DasBuf(hdat.pHold);
+	while(hdat.pStates != NULL){
+		ds_state_t* pNext = hdat.pStates->pNext;
+		free(hdat.pStates->pHdr);
+		free(hdat.pStates->pLast);
+		free(hdat.pStates);
+		hdat.pStates = pNext;
+	}
 
 	daslog_infof("%d packets sent from %zu cache block(s)",
 	              hdat.nPktsSent, uFiles);

@@ -474,7 +474,7 @@ endif
 test:$(TEST_SETS)
 
 
-test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BULID_UTIL_PROGS)
+test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 	@echo "INFO: Running unit test for errors and logging, $(BD)/TestLog..."
 	@$(BD)/TestLog
 	@echo "INFO: Running unit test for command line helpers, $(BD)/TestArgs..."
@@ -496,6 +496,8 @@ test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BULID_UTIL_PROGS)
 	@$(BD)/TestVarSubset
 	@echo "INFO: Running unit test for the DasDim container, $(BD)/TestDim..."
 	@$(BD)/TestDim
+	@echo "INFO: Running unit test for descriptor property storage, $(BD)/TestDesc..."
+	@$(BD)/TestDesc
 	@echo "INFO: Running unit test to test units, $(BD)/TestUnits..."
 	@$(BD)/TestUnits
 	@echo "INFO: Running unit test for TT2000 leap seconds, $(BD)/TestTT2000..."
@@ -554,6 +556,7 @@ test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BULID_UTIL_PROGS)
 	test/das3_info_test.sh $(BD)
 	test/das3_from_das2_test.sh $(BD)
 	test/das3_bin_avgsec_test.sh $(BD)
+	test/das3_cache_rdr_test.sh $(BD)
 	test/das_fetch_test.sh $(BD)            # test/das_fetch/*.json nodes -> query URLs, offline
 	@echo "INFO: Running unit test for CSVs with variable length item data, $(BD)/das3_csv"
 	$(BD)/das3_csv < examples/ex21_tracers_cdpu_status.d3b > $(BD)/ex21_tracers_cdpu_status.csv
@@ -567,9 +570,14 @@ test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BULID_UTIL_PROGS)
 #
 #   TestCatalog  walks the das2.org catalog from the compiled in seed and
 #                loads nodes by location.  Writes no files.
-test_net: $(BD) $(BD)/TestCatalog
+#
+#   das3_cache_rdr_net_test.sh  builds small caches from live servers with
+#                das_fetch and das3_bin_avgsec, plays them back with
+#                das3_cache_rdr and compares to single fetches.
+test_net: $(BD) $(BD)/TestCatalog $(BUILD_UTIL_PROGS)
 	@echo "INFO: Running unit test for the catalog over the network, $(BD)/TestCatalog..."
 	@$(BD)/TestCatalog
+	test/das3_cache_rdr_net_test.sh $(BD)
 
 # Stretch fixtures, see Linux.mak.  This target does not fail the build on its own.
 # Tests that need more than a C toolchain and bash.  Not in 'make test', so
@@ -623,7 +631,7 @@ test_cdf:$(BD) $(BD)/das3_cdf $(BD)/das3_from_cdf $(BD)/das2_from_cdf $(BD)/Test
 	test/das2_from_cdf_rank_test.sh $(BD)   # -A, -S: rank 3 into a das2 packet
 	$(BD)/TestCdf $(BD)
 
-test_spice:$(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BULID_UTIL_PROGS)
+test_spice:$(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 	@echo "INFO: Running unit test for spice error redirect, $(BD)/TestSpice..."
 	@$(BD)/TestSpice
 

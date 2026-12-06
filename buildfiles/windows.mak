@@ -422,7 +422,8 @@ V3_FIXTURES = examples\ex11_juno_fgm_scse.d3t examples\ex12_sounder_xyz.d3t \
  test\streams\das3_test_props.d3t test\streams\das3_except_mid.d3t
 
 # The golden-file comparisons at the end of test_main in Linux.mak are shell
-# scripts and don't run here yet.
+# scripts and don't run here yet, except das3_cache_rdr_test.sh, whose
+# checks are repeated near the end of test_main.
 test_main:
 	@echo INFO: Running unit test for errors and logging, $(BD)\TestLog...
 	@$(BD)\TestLog.exe
@@ -488,6 +489,12 @@ test_main:
 	@$(BD)\TestOob.exe
 	@echo INFO: Running unit test for CSVs with variable length item data, $(BD)\das3_csv
 	$(BD)\das3_csv.exe < examples\ex21_tracers_cdpu_status.d3b > $(BD)\ex21_tracers_cdpu_status.csv
+	@echo INFO: Running cache block merge, edges trimmed, $(BD)\das3_cache_rdr...
+	$(BD)\das3_cache_rdr.exe "test\cache\efi_hsk\$$Y\$$m\$$Y-$$m-$$dT$$H$$M.d3t" time:2025-10-01T00:00:30,2025-10-01T00:02:30 > $(BD)\efi_hsk_sub.d3t
+	fc /b $(BD)\efi_hsk_sub.d3t test\cache\efi_hsk_sub.d3t
+	@echo INFO: Running reducer on the merged stream, $(BD)\das3_bin_avgsec...
+	$(BD)\das3_bin_avgsec.exe 10 < $(BD)\efi_hsk_sub.d3t > $(BD)\efi_hsk_sub_b10.d3b
+	$(BD)\das3_info.exe -q $(BD)\efi_hsk_sub_b10.d3b
 	@echo INFO: Running offline catalog node to query URL check, $(BD)\das_fetch...
 	$(BD)\das_fetch.exe --no-cache url test\das_fetch\geomag_flex_0.7.json 0
 	@echo INFO: ===============================================

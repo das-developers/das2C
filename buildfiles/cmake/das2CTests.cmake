@@ -4,7 +4,8 @@
 # directory.  Labels: main, spice, cdf, e.g. ctest -L cdf
 #
 # The golden-file comparisons at the end of test_main in Linux.mak are shell
-# scripts and don't run here yet.
+# scripts and don't run here yet, except das3_cache_rdr_test.sh, whose
+# checks are repeated below.
 
 set(_bd "${CMAKE_BINARY_DIR}")
 set(_redirect "${CMAKE_CURRENT_LIST_DIR}/redirect.cmake")
@@ -78,6 +79,32 @@ _das_redir(das3_csv_varlen main
 	IN examples/ex21_tracers_cdpu_status.d3b OUT "${_bd}/ex21_tracers_cdpu_status.csv"
 	$<TARGET_FILE:das3_csv>
 )
+
+# das3_cache_rdr merges three saved cache blocks, trimming both edge blocks,
+# and must match a single server fetch of the range byte for byte.  The
+# merged stream then goes through das3_bin_avgsec.  Same as
+# test/das3_cache_rdr_test.sh.
+set(_cache_tplt "test/cache/efi_hsk/$Y/$m/$Y-$m-$dT$H$M")
+set(_cache_range "time:2025-10-01T00:00:30,2025-10-01T00:02:30")
+_das_redir(cache_rdr_sub main OUT "${_bd}/efi_hsk_sub.d3t"
+	$<TARGET_FILE:das3_cache_rdr> "${_cache_tplt}.d3t" ${_cache_range}
+)
+_das_test(cache_rdr_sub_gold main ${CMAKE_COMMAND} -E compare_files
+	"${_bd}/efi_hsk_sub.d3t" test/cache/efi_hsk_sub.d3t
+)
+_das_redir(cache_rdr_sub_avg main
+	IN "${_bd}/efi_hsk_sub.d3t" OUT "${_bd}/efi_hsk_sub_b10.d3b"
+	$<TARGET_FILE:das3_bin_avgsec> 10
+)
+_das_test(cache_rdr_sub_avg_read main das3_info -q "${_bd}/efi_hsk_sub_b10.d3b")
+set_tests_properties(cache_rdr_sub PROPERTIES FIXTURES_SETUP cache_sub)
+set_tests_properties(cache_rdr_sub_gold cache_rdr_sub_avg PROPERTIES
+	FIXTURES_REQUIRED cache_sub
+)
+set_tests_properties(cache_rdr_sub_avg PROPERTIES FIXTURES_SETUP cache_avg)
+set_tests_properties(cache_rdr_sub_avg_read PROPERTIES FIXTURES_REQUIRED cache_avg)
+_das_test(cache_rdr_bad_ext main das3_cache_rdr "${_cache_tplt}.dat" ${_cache_range})
+set_tests_properties(cache_rdr_bad_ext PROPERTIES WILL_FAIL TRUE)
 
 # das_fetch: a saved catalog node and its example 0 become a query URL, no
 # network.  The full offline suite is test/das_fetch_test.sh (bash only);

@@ -53,10 +53,7 @@ Newest release first.
 
 - `das3_cdf`: as a pipeline filter, the temporary file goes under `$TMPDIR`,
   or `/tmp`, in a private `d3cdf-XXXXXX` directory, no longer in
-  `~/.das/cdftmp`.  The home of a web server account is often not writable,
-  which made CDF output fail under mod_wsgi.  The directory is removed on
-  every way out, including SIGTERM and a closed output pipe.  `-t DIR`
-  still picks the parent directory.
+  `~/.das/cdftmp`.
 
 - `das3_from_cdf`, `das2_from_cdf`: UNITS written with IDL superscript markup
   (`cm!E-2!Ns!E-1!N`) are converted instead of being sent as dimensionless.
@@ -81,6 +78,14 @@ Newest release first.
 
 - Test scripts run by hand find `md5sum` or `md5` themselves.  Without
   `make` they compared two empty strings and passed.
+
+- `make test_net` also builds small caches from live servers with
+  `das_fetch` and `das3_bin_avgsec`, and checks that `das3_cache_rdr`
+  plays them back the same as a single fetch.
+  
+- The base tests, `make test`, `nmake test_main` and `ctest -L main`, merge
+  a small saved das3 cache with `das3_cache_rdr` and reduce it with
+  `das3_bin_avgsec`, no network needed.
 
 
 ## 3.0.9 - 2026-11-30
