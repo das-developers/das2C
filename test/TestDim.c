@@ -43,6 +43,7 @@
 #include <das3/var.h>
 #include <das3/form_lin.h>   /* core.h does not pull the formalisms in */
 #include <das3/var_p.h>   /* tests link the static archive, so they may */
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 #define CHECK(expr) \
 	if(!(expr)){ \
@@ -344,21 +345,21 @@ static int test_dim_known_roles(void)
 int main(int argc, char** argv)
 {
 	(void)argc;
-	/* Unbuffered, so the library's stderr lines land between the banners */
+	/* Unbuffered, so held log messages printed for a failure follow the
+	   case's own output */
 	setvbuf(stdout, NULL, _IONBF, 0);
 
 	daslib_init(argv[0], DASERRDISP_RET, DASLOG_ERROR, NULL);
 
 	int nRet = 0;
-	printf("INFO: ======== ERROR lines below are intentional, provoked by negative checks ========\n");
-	if((nRet = test_dim_basics()) != 0)          return nRet;
-	if((nRet = test_dim_axes()) != 0)            return nRet;
-	if((nRet = test_dim_copyin_props()) != 0)    return nRet;
-	if((nRet = test_dim_addvar_guards()) != 0)   return nRet;
-	if((nRet = test_dim_pointvar_order()) != 0)  return nRet;
-	if((nRet = test_dim_popvar()) != 0)          return nRet;
-	if((nRet = test_dim_known_roles()) != 0)     return nRet;
-	printf("INFO: ======== end of intentional errors, the verdict follows ========\n");
+	ExpectLog cap;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_basics())) != 0)         return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_axes())) != 0)           return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_copyin_props())) != 0)   return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_addvar_guards())) != 0)  return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_pointvar_order())) != 0) return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_popvar())) != 0)         return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_dim_known_roles())) != 0)    return nRet;
 
 	printf("INFO: TestDim: all DasDim container checks passed\n");
 	return 0;

@@ -46,6 +46,7 @@
 #include <das3/datset_p.h>  /* DASDS_LOC_ENC_SZ, the small vector size */
 #include <das3/form_lin.h>
 #include <das3/form_lin.h>
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 const char* g_sProg = "TestDs";
 
@@ -192,7 +193,6 @@ static int test_codec_for(int nErr)
 	if((nRet != 0)||(pCodec != NULL)||(nItems != 0))
 		return daserrf(nErr, "codecFor header array gave %d, items %d", nRet, nItems);
 
-	daslog_info("======== The ERROR line below is intentional ========");
 	nRet = DasDs_codecFor(pDs, "nope", &pCodec, &nItems);
 	if((nRet != -DASERR_DS)||(pCodec != NULL)||(nItems != 0))
 		return daserrf(nErr, "codecFor missing array gave %d", nRet);
@@ -229,7 +229,6 @@ static int test_hdr_no_extent(int nErr)
 		return daserrf(nErr, "couldn't build the variable");
 
 	DasBuf* pBuf = new_DasBuf(4096);
-	daslog_info("======== The ERROR line below is intentional ========");
 	das_errcode nRet = DasDs_encodeHdr(pDs, pBuf);
 	if(nRet != DASERR_DS)
 		return daserrf(nErr, "encodeHdr gave %d for an index with no extent", nRet);
@@ -263,7 +262,6 @@ static int test_text_overflow(int nErr)
 	float rVal = 12.0f;
 	DasAry_append(pAry, (const uint8_t*)&rVal, 1);
 	DasBuf* pBuf = new_DasBuf(256);
-	daslog_info("======== The ERROR line below is intentional ========");
 	das_errcode nRet = DasDs_encodeData(pDs, pBuf, 0);
 	if(nRet != DASERR_ENC)
 		return daserrf(nErr, "encodeData gave %d for a value wider than its field", nRet);
@@ -281,12 +279,13 @@ int main(int argc, char** argv)
 
 	int nTest = 0;
 	int nErr  = DASERR_MAX;
+	ExpectLog cap;
 
-	if(test_addary_refs(nErr) != 0) return nErr;
-	if(test_codec_counts(nErr) != 0) return nErr;
-	if(test_codec_for(nErr) != 0) return nErr;
-	if(test_hdr_no_extent(nErr) != 0) return nErr;
-	if(test_text_overflow(nErr) != 0) return nErr;
+	if(EXPECT_LOG_CASE(&cap, test_addary_refs(nErr)) != 0) return nErr;
+	if(EXPECT_LOG_CASE(&cap, test_codec_counts(nErr)) != 0) return nErr;
+	if(EXPECT_LOG_CASE(&cap, test_codec_for(nErr)) != 0) return nErr;
+	if(EXPECT_LOG_CASE(&cap, test_hdr_no_extent(nErr)) != 0) return nErr;
+	if(EXPECT_LOG_CASE(&cap, test_text_overflow(nErr)) != 0) return nErr;
 	DasStream* pSd = NULL;
 	ptrdiff_t aShape[DASIDX_MAX] = DASIDX_INIT_UNUSED;
 	ptrdiff_t aAddr[DASIDX_MAX]   = DASIDX_INIT_BEGIN;

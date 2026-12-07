@@ -49,6 +49,7 @@
 #include <das3/form_cplx.h>
 #include <das3/form_rot.h>
 #include <das3/var_p.h>   /* tests link the static archive, so they may */
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 #include "marsis_ais_data.h"
 
@@ -2112,16 +2113,16 @@ int main(int argc, char** argv)
 	int nCase = (int)(sizeof(aCase)/sizeof(aCase[0]));
 
 	int nBadCase = 0, nBadCheck = 0;
-	printf("INFO: ======== ERROR lines below are intentional, provoked by negative checks ========\n");
+	ExpectLog cap;
 	for(int i = 0; i < nCase; ++i){
-		int n = aCase[i].pFn();
+		expect_log_begin(&cap);
+		int n = expect_log_end(&cap, aCase[i].sName, aCase[i].pFn());
 		if(n > 0){
 			printf("ERROR: %s: %d check(s) failed\n", aCase[i].sName, n);
 			++nBadCase;
 			nBadCheck += n;
 		}
 	}
-	printf("INFO: ======== end of intentional errors, the verdict follows ========\n");
 
 	if(nBadCase > 0){
 		printf("ERROR: TestVar: %d check(s) failed across %d of %d cases\n",

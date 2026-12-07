@@ -69,3 +69,10 @@ jobs:
           name: das2C-macos15-arm64
           path: out/
           if-no-files-found: error
+
+      # See the same steps in ubuntu.yml
+      - name: Build shared
+        run: make SHARED=yes OPENSSL=source
+
+      - name: Test shared
+        run: make SHARED=yes OPENSSL=source test

@@ -53,6 +53,7 @@
 #define pclose     _pclose
 #else
 #include <strings.h>
+#include <sys/wait.h>
 #endif
 
 #include <das3/core.h>
@@ -65,7 +66,6 @@ double g_xBaseUs2000 = -1.0;            /* Start time in us2000 (if needed)   */
 char* startTime = NULL;
 char* endTime = NULL;
 char* params = NULL;
-const char* g_sIdlBin = NULL;           /* Location of IDL binary, if needed */
 
 /* ************************************************************************* */
 /* Is this an Ephemeris Reader or not */
@@ -76,6 +76,28 @@ bool requiresInterval(DasDesc* pDsdf)
 	if( ! DasDesc_has(pDsdf, "items") ) return false;
 	
 	return true;
+}
+
+/* ************************************************************************* */
+/* das2 and das3 DSDFs say what stream type their reader writes, das1 DSDFs
+   have no such key.  Returns the type a DSDF claims, or NULL for das1. */
+const char* otherStreamType(const DasDesc* pDsdf)
+{
+	const char* aKey[]  = {"das2Stream", "das3Stream", "qstream"};
+	const char* aType[] = {"das2",       "das3",       "QStream"};
+	size_t uProps = DasDesc_numProps(pDsdf);
+	for(size_t u = 0; u < uProps; ++u){
+		const char* sName = DasDesc_propNameAt(pDsdf, u);
+		if(sName == NULL) continue;
+		for(int i = 0; i < 3; ++i){
+			if(strcasecmp(sName, aKey[i]) != 0) continue;
+			const char* sVal = DasDesc_valAt(pDsdf, u);
+			if(sVal == NULL) continue;
+			char c = (char)tolower((unsigned char)sVal[0]);
+			if((c == '1') || (c == 't') || (c == 'y')) return aType[i];
+		}
+	}
+	return NULL;
 }
 
 /* ************************************************************************* */
@@ -257,7 +279,7 @@ DasPkt* createPktDesc(
 	zUnits = _dsdfUnits(pDsdf, "z_unit", NULL);
 	if((pZName = DasDesc_val(pDsdf, "z_parameter")) == NULL) pZName = "z";
 	if(DasDesc_val(pDsdf, "z_unit") != NULL)
-		snprintf(sZLabel, 128, "%s (%s)", pYName, DasDesc_val(pDsdf, "z_unit"));
+		snprintf(sZLabel, 128, "%s (%s)", pZName, DasDesc_val(pDsdf, "z_unit"));
 	else
 		strncpy(sZLabel, pZName, 128);
 	sZLabel[0] = toupper(sZLabel[0]);  /* Bill likes initial caps on labels */
@@ -299,27 +321,14 @@ void addStreamProps(const DasDesc* pDsdf, DasStream* pSdOut)
 	DasUnits unit = NULL;
 	DasDesc* pSh = (DasDesc*)pSdOut;
 	
-	const char* psIgnore[20];
-	psIgnore[0] = "form";
-	psIgnore[1] = "reader";
-	psIgnore[2] = "x_parameter";
-	psIgnore[3] = "x_unit";
-	psIgnore[4] = "y_parameter";
-	psIgnore[5] = "y_unit";
-	psIgnore[6] = "y_coordinate";
-	psIgnore[7] = "z_parameter";
-	psIgnore[8] = "z_unit";
-	psIgnore[9] = "items";
-	psIgnore[10] = "ny";
-	psIgnore[11] = "label(0)";
-	psIgnore[12] = "label(1)";
-	psIgnore[13] = "label(2)";
-	psIgnore[14] = "label(3)";
-	psIgnore[15] = "label(4)";
-	psIgnore[16] = "label(5)";
-	psIgnore[17] = "format";
-	psIgnore[18] = "exampleRange";
-	psIgnore[19] = "exampleInterval";
+	/* Consumed building the packet header, or meaningful only to das1.  The
+	   label(N) keys, one per x_multi_y item, are skipped by prefix below. */
+	const char* psIgnore[] = {
+		"form", "reader", "x_parameter", "x_unit", "y_parameter", "y_unit",
+		"y_coordinate", "z_parameter", "z_unit", "items", "ny", "format",
+		"exampleRange", "exampleInterval"
+	};
+	const size_t uIgnore = sizeof(psIgnore) / sizeof(psIgnore[0]);
 	
 	/* All */
 	size_t u = 0;
@@ -329,7 +338,8 @@ void addStreamProps(const DasDesc* pDsdf, DasStream* pSdOut)
 	for(u = 0; u < uProps; u++){
 		bIgnore = false;
 		if( (sName = DasDesc_propNameAt(pDsdf, u)) == NULL) continue;
-		for(v = 0; v < 18; v++){
+		if(strncmp(sName, "label(", 6) == 0) continue;
+		for(v = 0; v < uIgnore; v++){
 			if(strcmp(sName, psIgnore[v]) == 0){
 				bIgnore = true;
 				break;
@@ -417,26 +427,83 @@ int read_n_swap(void* pDest, size_t nItems, size_t szItem, FILE* pFile)
 /* ************************************************************************* */
 /* Sending Das1 data */
 
+/* Append one argument to a shell command, quoted so the reader gets it as one
+   argument whatever it holds: a server's query parameter may have spaces,
+   and must not be able to run anything.  cmd.exe has no single quotes.
+   Needs room for 4 bytes per character of sArg plus 3.  The first uLen
+   bytes of sArg are used. */
+static void _addArg(char* sCmd, const char* sArg, size_t uLen)
+{
+	char* p = sCmd + strlen(sCmd);
+	const char* pEnd = sArg + uLen;
+	*p++ = ' ';
+#ifdef _WIN32
+	*p++ = '"';
+	for(; sArg < pEnd; ++sArg){
+		if(*sArg == '"') *p++ = '\\';
+		*p++ = *sArg;
+	}
+	*p++ = '"';
+#else
+	*p++ = '\'';
+	for(; sArg < pEnd; ++sArg){
+		if(*sArg == '\''){ memcpy(p, "'\\''", 4); p += 4; }
+		else *p++ = *sArg;
+	}
+	*p++ = '\'';
+#endif
+	*p = '\0';
+}
+
+/* Das1 servers handed PARAMs to readers unquoted, so the shell split them at
+   whitespace.  Keep that split, but quote each word.  Needs room for 6 bytes
+   per character of sArg plus 3, a word costs 3 more than its quoted text. */
+static void _addWords(char* sCmd, const char* sArg)
+{
+	while(*sArg != '\0'){
+		while(isspace((unsigned char)*sArg)) ++sArg;
+		const char* pWord = sArg;
+		while((*sArg != '\0') && !isspace((unsigned char)*sArg)) ++sArg;
+		if(sArg > pWord) _addArg(sCmd, pWord, (size_t)(sArg - pWord));
+	}
+}
+
+/* Run the reader.  sRdr is the DSDF 'reader' value, used as written since it
+   may carry arguments of its own.  Ephemeris readers (sInterval != NULL) take
+   their arguments before the interval, the way those DSDFs already put them
+   in the reader value:
+
+      READER BEGIN END [PARAM ...]
+      READER [PARAM ...] INTERVAL BEGIN END
+*/
 FILE* openReader(
-	const char* sRdr, const char* sBeg, const char* sEnd, const char* sParam, 
-	bool bIsTCA
-) {
-	char* sCmd = NULL;
-	
-	FILE* pCmd = NULL;
+	const char* sRdr, const char* sInterval, const char* sBeg, const char* sEnd,
+	char** aParams, int nParams
+){
+	size_t uLen = strlen(sRdr) + 1;
+	if(sInterval != NULL) uLen += 4*strlen(sInterval) + 3;
+	uLen += 4*strlen(sBeg) + 3 + 4*strlen(sEnd) + 3;
+	for(int i = 0; i < nParams; ++i) uLen += 6*strlen(aParams[i]) + 3;
 
-	size_t uLen = strlen(sRdr) + strlen(sBeg) + strlen(sEnd) + strlen(sParam) + 4;
-	sCmd = (char*)calloc(uLen, sizeof(char));
+	char* sCmd = (char*)calloc(uLen, sizeof(char));
+	strcpy(sCmd, sRdr);
 
-	if (!bIsTCA) 
-		sprintf(sCmd, "%s %s %s %s", sRdr, sBeg, sEnd, sParam);
-	else 
-		sprintf(sCmd, "%s %s %s %s", sRdr, sParam, sBeg, sEnd);
+	if(sInterval == NULL){
+		_addArg(sCmd, sBeg, strlen(sBeg));
+		_addArg(sCmd, sEnd, strlen(sEnd));
+		for(int i = 0; i < nParams; ++i) _addWords(sCmd, aParams[i]);
+	}
+	else{
+		for(int i = 0; i < nParams; ++i) _addWords(sCmd, aParams[i]);
+		_addArg(sCmd, sInterval, strlen(sInterval));
+		_addArg(sCmd, sBeg, strlen(sBeg));
+		_addArg(sCmd, sEnd, strlen(sEnd));
+	}
 
 	fprintf(stderr, "[%s] exec: %s\n", g_sMyName, sCmd);
-	pCmd = popen(sCmd, "r");
+	FILE* pCmd = popen(sCmd, "r");
 	free(sCmd);
-	
+
 	return pCmd;
 }
 
@@ -496,8 +563,6 @@ das_errcode das1ToDas2(FILE* pIn, DasPkt* pPkt, DasIO* pIoOut)
 /*****************************************************************************/
 /* main, and argument helpers */
 
-#define SZ_DSDF_NAME 256
-#define SZ_PARAM     256
 
 void prnHelp()
 {
@@ -506,7 +571,8 @@ void prnHelp()
 "   das2_from_das1 - Run a Das1 reader and convert the output to a Das2 Stream\n"
 "\n"
 "USAGE:\n"
-"   das2_from_das1 [-I path] DSDF_FILE BEGIN END [PARAM1 PARAM2 ...]\n"
+"   das2_from_das1 DSDF_FILE BEGIN END [PARAM ...]\n"
+"   das2_from_das1 DSDF_FILE INTERVAL BEGIN END [PARAM ...]\n"
 "\n"
 "DESCRIPTION:\n"
 "   das2_from_das1 builds a stream header and packet header by reading the\n"
@@ -523,24 +589,39 @@ void prnHelp()
 "\n"
 	);
 	fprintf(stderr,
-"  For non TCA (Ephemeris) readers the PARAM values are simply passed along as\n"
-"  extra command line arguments after the BEGIN and END times to the Das 1 \n"
-"  reader.  For TCA readers (which are indicated in the DSDF_FILE by the 'items'\n"
-"  keyword), at least one PARAM is required and all PARAMs are passed to the\n"
-"  reader before the BEGIN and END times.\n"
+"  The second form is for ephemeris readers, those whose DSDF_FILE has\n"
+"  form = x_multi_y and an 'items' keyword.  They make one record every\n"
+"  INTERVAL seconds, so INTERVAL is required for them.  For any other reader\n"
+"  an argument after END is a PARAM.\n"
+"\n"
+"  The reader named in DSDF_FILE is run as:\n"
+"\n"
+"     READER BEGIN END [PARAM ...]                most readers\n"
+"     READER [PARAM ...] INTERVAL BEGIN END       ephemeris readers\n"
+"\n"
+"  READER is the DSDF 'reader' value as written, including any arguments it\n"
+"  carries.  PARAMs are split at spaces into separate arguments for the\n"
+"  reader, as das1 servers always did, but are not otherwise read by a shell.\n"
+"\n"
+"  If the reader fails, the stream ends with a ServerError exception and\n"
+"  das2_from_das1 exits with a non-zero status.\n"
 "\n"
 "OPTIONS:\n"
-"  -I path   Provide the path to the IDL binary.  IDL is only invoked if the\n"
-"            y_coordinate keyword in the DSDF_FILE can't be parsed directly.\n"
-"            If IDL is needed but this option is not present up-conversion\n"
-"            will fail\n"
+"  -I path   Legacy option, accepted and ignored\n"
 "\n"
-"LIMITATIONS:\n"
-"  The DSDF_FILE parser understands IDL array syntax and handles IDL \n"
-"  continuation lines, but it does not implement and expression handling.  Thus\n"
-"  DSDF_FILEs with findgen and other IDL functions are not supported.  Such\n"
-"  statements are common for the 'y_coordiate' values and must be converted to\n"
-"  simple arrays before usage by this converter.\n"
+"Y TAG EXPRESSIONS:\n"
+"  Das1 DSDFs often give y_coordinate as an IDL expression rather than a list\n"
+"  of numbers.  These are evaluated without IDL, for example:\n"
+"\n"
+"     findgen(1025) / (2048.0 * 140.e-3)\n"
+"     [ 3.6 * ( (4.5^(1.0/32))^(0.5 + findgen(96)) ) ]\n"
+"\n"
+"  Numbers, findgen(N), + - * / ^, unary signs, parentheses and an outer pair\n"
+"  of brackets are understood, in single precision as IDL computed them.  Any\n"
+"  other IDL function stops the conversion with an error showing the text.\n"
+"\n"
+"  DSDF_FILE must describe a das1 reader.  One that sets das2Stream,\n"
+"  das3Stream or qstream is refused.\n"
 "\n"
 "AUTHORS:\n"
 "   chris-piker@uiowa.edu   (2015 revised)\n"
@@ -552,9 +633,11 @@ void prnHelp()
 "\n");
 }
 
-void parseArgs(
-	int argc, char **argv, char* sDsdfFile, char* sBeg, char* sEnd, char* sParams 
-){
+/* Handles the options, which come before DSDF_FILE, and returns the number
+   of positional arguments.  *pppPos is set to the first, DSDF_FILE.  Whether
+   INTERVAL is among them is not known until the DSDF has been read. */
+int parseArgs(int argc, char **argv, char*** pppPos)
+{
 	g_sMyName = argv[0];
 	
 	int i;
@@ -569,60 +652,39 @@ void parseArgs(
 			printf("das2_from_das1 (das2C %s)\n", daslib_version());
 			exit(0);
 		}
+	}
+	
+	/* -I named IDL, which is no longer run.  Still taken off the command
+	   line, server configurations from before 3.0.10 pass it. */
+	i = 1;
+	if((argc > 1) && (strcmp(argv[1], "-I") == 0)){
+		if(argc < 3){
+			fprintf(stderr, "No IDL binary supplied after -I argument, use -h for help\n");
+			exit(13);
+		}
+		i = 3;
+	}
 
-	}
-	
-	if(argc < 4){
-		fprintf(stderr, "Usage: das2_from_das1 [-I idl] DSDF_FILE START END [PARAMS]\n"
-		                "Help:  das2_from_das1 -h\n");
+	if(argc - i < 3){
+		fprintf(stderr, 
+			"Usage: das2_from_das1 DSDF_FILE BEGIN END [PARAMS]\n"
+			"       das2_from_das1 DSDF_FILE INTERVAL BEGIN END [PARAMS]\n"
+			"Help:  das2_from_das1 -h\n"
+		);
 		exit(112);
-    }
-	
-	bool bShift = false;
-	for(i = 0; i < argc && i < 4; i++){
-		if(bShift){
-			argv[i-2] = argv[i];
-		}
-		else{
-			if(strcmp("-I", argv[i]) == 0){
-				if(i == (argc - 1)){
-					fprintf(stderr, "No IDL binary supplied after -I argument, use -h for help");
-					exit(13);
-				}
-				g_sIdlBin = argv[i+1];
-				bShift = true;
-			}
-		}
 	}
-	if(bShift) argc -= 2;
-	
-	strncpy(sDsdfFile, argv[1], SZ_DSDF_NAME - 1);
-	strncpy(sBeg, argv[2], SZ_PARAM - 1);
-	strncpy(sEnd, argv[3], SZ_PARAM - 1);
-	
-	/* Cram all remaining arguments (if any) into a single parameter, separate
-	 * with white space characters */
-	char* pWrite = sParams;
-	size_t nWritten = 0;
-	for(i = 4; i<argc; i++){
-		if(nWritten > SZ_PARAM - 3) break;
-		if(i > 4){ *pWrite = ' '; pWrite++; nWritten += 1;}
-		strncpy(pWrite, argv[i], SZ_PARAM - nWritten - 1);
-	}
+	*pppPos = argv + i;
+	return argc - i;
 }
 
 /* ************************************************************************* */
 int main(int argc, char** argv) 
 {
 	int nRet = 0;
-	char sDsdfFile[SZ_DSDF_NAME] = {'\0'};
 	const char* pSource = NULL;
-	char sBeg[SZ_PARAM] = {'\0'};
-	char* pBeg = NULL;
-	char sEnd[SZ_PARAM] = {'\0'};
-	char* pEnd = NULL;
-	char sParams[SZ_PARAM] = {'\0'};
-	char* pParams = NULL;
+	const char* pInterval = NULL;
+	const char* pBeg = NULL;
+	const char* pEnd = NULL;
 	DasIO* pOut = NULL;
 	DasStream* pSdOut = NULL;
 	DasDesc* pDsdf = NULL;
@@ -635,12 +697,18 @@ int main(int argc, char** argv)
 	/* Exit on errors, log info messages and above */
 	daslib_init(argv[0], DASERRDISP_EXIT, DASLOG_INFO, NULL);
 
-	parseArgs(argc, argv, sDsdfFile, sBeg, sEnd, sParams); /* May not return */
-	
-	/* Set the location of the IDL binary, if specified */
-	if(g_sIdlBin != NULL) dasdsdf_setIdlBin(g_sIdlBin);
+	char** aPos = NULL;
+	int nPos = parseArgs(argc, argv, &aPos); /* May not return */
+	const char* sDsdfFile = aPos[0];
 	
 	if( (pDsdf = new_DasDesc_dsdf( sDsdfFile )) == NULL) return 112;
+
+	/* A das2 or das3 DSDF given here by mistake would run its reader and
+	   read das2 or das3 bytes as das1 floats */
+	const char* sOther = otherStreamType(pDsdf);
+	if(sOther != NULL)
+		return daserrf(112, "%s looks like a %s data source description, not das1",
+			sDsdfFile, sOther);
 	
 	/* add extra requirements for Das1 dsdfs */
 	if(!DasDesc_has(pDsdf, "form"))
@@ -649,21 +717,17 @@ int main(int argc, char** argv)
 	
 	bReqInterval = requiresInterval(pDsdf);
 	
-	/* Ephemeris readers require that an interval tag is first.  This is the */
-	/* opposite of das2 ephemeris readers, so flop all the arguments around  */
+	/* Ephemeris readers take an INTERVAL ahead of the times, as das2 servers
+	   already send it for any reader that requires one */
+	int iNext = 1;
 	if(bReqInterval){
-		pBeg = sEnd;
-		pEnd = sParams;
-		pParams = sBeg;
-		if(pParams[0] == '\0')
-			return daserrf(112, "[%s] ERROR: Interval parameter required for "
-					            "Ephemeris readers", g_sMyName);
+		if(nPos < 4)
+			return daserrf(112, "%s is for an ephemeris reader, give INTERVAL "
+				"BEGIN END, use -h for help", sDsdfFile);
+		pInterval = aPos[iNext++];
 	}
-	else{
-		pBeg = sBeg;
-		pEnd = sEnd;
-		pParams = sParams;
-	}
+	pBeg = aPos[iNext++];
+	pEnd = aPos[iNext++];
 	
    pSource = sDsdfFile;
 	if(strrchr(sDsdfFile, '/')) pSource = strrchr(sDsdfFile,'/') + 1;
@@ -694,9 +758,39 @@ int main(int argc, char** argv)
 	if( (sRdr = DasDesc_val(pDsdf,"reader")) == NULL)
 		return daserrf(112, "Error in %s, 'reader' value not defined", sDsdfFile);
 	
-   pPipe = openReader(sRdr, pBeg, pEnd, pParams, bReqInterval);
+	pPipe = openReader(sRdr, pInterval, pBeg, pEnd, aPos + iNext, nPos - iNext);
+	if(pPipe == NULL){
+		daslog_errorf("Couldn't start the reader for %s", sDsdfFile);
+		DasIO_exceptionf(pOut, DASEXCEPTTYPE_SERVER_ERR, 
+			"The das1 reader for %s couldn't be started", pSource);
+		return 112;
+	}
 	
-   nRet = das1ToDas2(pPipe, pPdOut, pOut);
-	pclose(pPipe);
-	return nRet;
+	nRet = das1ToDas2(pPipe, pPdOut, pOut);
+	int nStat = pclose(pPipe);
+	if(nRet != DAS_OKAY) return nRet;  /* Output failed, nothing more can go out */
+
+	/* The reader's own messages went to stderr, the stream only says it failed.
+	   A server can't tell a reader that failed early from a quiet interval
+	   unless the stream and the exit status both say so. */
+	if(nStat != 0){
+		char sWhy[64];
+#ifdef _WIN32
+		snprintf(sWhy, sizeof(sWhy), "exited with status %d", nStat);
+#else
+		if(nStat == -1)
+			snprintf(sWhy, sizeof(sWhy), "could not be waited for");
+		else if(WIFEXITED(nStat))
+			snprintf(sWhy, sizeof(sWhy), "exited with status %d", WEXITSTATUS(nStat));
+		else if(WIFSIGNALED(nStat))
+			snprintf(sWhy, sizeof(sWhy), "was stopped by signal %d", WTERMSIG(nStat));
+		else
+			snprintf(sWhy, sizeof(sWhy), "ended abnormally");
+#endif
+		daslog_errorf("The das1 reader for %s %s", sDsdfFile, sWhy);
+		DasIO_exceptionf(pOut, DASEXCEPTTYPE_SERVER_ERR, 
+			"The das1 reader for %s %s", pSource, sWhy);
+		return 112;
+	}
+	return DAS_OKAY;
 }

@@ -402,7 +402,7 @@ test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 test_legacy: $(LEGACY_PROGS)
 	@echo "INFO: Running legacy test for v2.3.0 calls via das2_compat.h, $(BD)/legacy/TestCompat..."
 	@$(BD)/legacy/TestCompat $(BD)
-	CC=$(CC) legacy/das2_compat_poison_test.sh $(BD)  # each poison macro must stop the build
+	CC='$(CC)' legacy/das2_compat_poison_test.sh $(BD)  # each poison macro must stop the build
 	@echo "INFO: Running legacy test for the send.h writers, $(BD)/legacy/TestSend..."
 	$(BD)/legacy/TestSend send 2 > $(BD)/oob_send.d2s && $(BD)/legacy/TestSend read $(BD)/oob_send.d2s
 	$(BD)/legacy/TestSend send 3 > $(BD)/oob_send.d3t && $(BD)/legacy/TestSend read $(BD)/oob_send.d3t

@@ -1,4 +1,4 @@
-[00]000366<stream compression="none" version="2.2" >
+[00]000294<stream compression="none" version="2.2" >
   <properties
     Time:start="1996-09-01"
     Time:end="1996-11-02"
@@ -7,8 +7,6 @@
     title="Galileo PWS Jupiter orbit parameters"
     spacecraft="Galileo"
     spacecraft_id="GO"
-    exampleRange="1996-09-01 to 1996-11-02"
-    exampleInterval="86400"
     sourceId="ex02_galileo_sys3.dsdf"
   />
 </stream>

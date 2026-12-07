@@ -84,3 +84,13 @@ jobs:
           name: das2C-ubuntu24.04-x64
           path: out/
           if-no-files-found: error
+
+      # The programs on a shared libdas3, in build_dyn./, the way dasPackage
+      # builds them for its wheel, with OpenSSL linked into the library so
+      # test_shared can see that its names stay hidden.  After the upload,
+      # since the tarball is the static build above.
+      - name: Build shared
+        run: make SHARED=yes OPENSSL=source
+
+      - name: Test shared
+        run: make SHARED=yes OPENSSL=source test

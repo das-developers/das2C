@@ -46,6 +46,7 @@
 #include <das3/form_pos.h>   /* alone on purpose: must pull in form_vec.h */
 #include <das3/form_rot.h>
 #include <das3/form_p.h>    /* tests link the static archive; vtable slots probed directly */
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 /* A failing CHECK records the miss and lets the case keep going, so one run
    reports every broken expectation rather than only the first.  MUST is for
@@ -582,16 +583,16 @@ int main(int argc, char** argv)
 	int nCase = (int)(sizeof(aCase)/sizeof(aCase[0]));
 
 	int nBadCase = 0, nBadCheck = 0;
-	printf("INFO: ======== ERROR lines below are intentional, provoked by negative checks ========\n");
+	ExpectLog cap;
 	for(int i = 0; i < nCase; ++i){
-		int n = aCase[i].pFn();
+		expect_log_begin(&cap);
+		int n = expect_log_end(&cap, aCase[i].sName, aCase[i].pFn());
 		if(n > 0){
 			printf("ERROR: %s: %d check(s) failed\n", aCase[i].sName, n);
 			++nBadCase;
 			nBadCheck += n;
 		}
 	}
-	printf("INFO: ======== end of intentional errors, the verdict follows ========\n");
 
 	if(nBadCase > 0){
 		printf("ERROR: TestForm: %d check(s) failed across %d of %d cases\n",

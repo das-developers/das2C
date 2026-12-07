@@ -36,6 +36,7 @@
 
 #include <das3/core.h>
 #include <das3/uri.h>
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 #define PERR 63
 
@@ -1804,7 +1805,7 @@ int test_iter_buffer(const char* sBase)
 
 /* ************************************************************************* */
 /* A coordinate table written without DASURISEGDEF_VER is refused, its layout
-   is unknown.  Prints two intentional ERROR lines. */
+   is unknown.  Each refusal logs an error. */
 int test_seg_version(void)
 {
 	printf("INFO: test_seg_version: definitions must carry DASURISEGDEF_VER\n");
@@ -1845,25 +1846,26 @@ int main(int argc, char** argv)
 	const char* sBase = argv[1];
 
 	int nFail = 0;
-	nFail += test_wildver(sBase);
-	nFail += test_time(sBase);
-	nFail += test_sclk(sBase);
-	nFail += test_semver(sBase);
-	nFail += test_uri_list(sBase);
-	nFail += test_longform_time(sBase);
-	nFail += test_orbit(sBase);
-	nFail += test_time_orbit(sBase);
-	nFail += test_adjacent_varwidth(sBase);
-	nFail += test_duplicate_wild(sBase);
-	nFail += test_roundup_utc(sBase);
-	nFail += test_multiyr_time(sBase);
-	nFail += test_dir_edges(sBase);
-	nFail += test_ver_per_interval(sBase);
-	nFail += test_render_scheme();
-	nFail += test_range_from_time();
-	nFail += test_open_ranges(sBase);
-	nFail += test_iter_buffer(sBase);
-	nFail += test_seg_version();
+	ExpectLog cap;
+	nFail += EXPECT_LOG_CASE(&cap, test_wildver(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_time(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_sclk(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_semver(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_uri_list(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_longform_time(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_orbit(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_time_orbit(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_adjacent_varwidth(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_duplicate_wild(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_roundup_utc(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_multiyr_time(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_dir_edges(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_ver_per_interval(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_render_scheme());
+	nFail += EXPECT_LOG_CASE(&cap, test_range_from_time());
+	nFail += EXPECT_LOG_CASE(&cap, test_open_ranges(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_iter_buffer(sBase));
+	nFail += EXPECT_LOG_CASE(&cap, test_seg_version());
 
 	if(nFail == 0)
 		printf("INFO: All TestUri tests passed\n");

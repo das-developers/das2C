@@ -18,34 +18,20 @@
 #define _POSIX_C_SOURCE 200112L
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <stdbool.h>
+#include <math.h>
 
 #include "util.h"
 #include "dsdf.h"
 #include "desc_p.h"  /* turns on loose property parsing */
 
-#ifdef _WIN32
-#define popen _popen
-#define pclose _pclose
-#endif
-
-/* IDL 8.3 has a 2250 character line limit.  The value below should get up to
-   10 max length continuation lines */
+/* DSDF lines follow IDL syntax, a '$' continues one onto the next.  IDL 8.3
+   has a 2250 character line limit, the value below holds 10 of those. */
 #define IDL_STR_BUF_LIMIT 22500
 
-static const char* g_sIdlBin = NULL;
-
-/*****************************************************************************/
-/* Set the location of the IDL binary */
-
-const char* dasdsdf_setIdlBin(const char* sIdlBin)
-{
-	const char* sOldIdlBin = g_sIdlBin;
-	g_sIdlBin = sIdlBin;
-	return sOldIdlBin;
-}
 
 /*****************************************************************************/
 /* DSDF Parsing */
@@ -228,66 +214,252 @@ DasDesc* new_DasDesc_dsdf(const char* sFileName)
 /* ************************************************************************* */
 /* Parsing DSDF values */
 
-/* Run an IDL subprocess to get the length of the array, slows down the
-   reader by quite a bit, but allows old stuff to be used un-altered */
-static double* dsdf_valToArrayIDL(const char* sArrayDef, size_t* pLen)
+/* Das1 DSDFs often give y_coordinate as IDL code, which the das1 servers
+   ran through IDL.  The ones known (Cassini RPWS, 2001) are all arithmetic
+   on findgen(), so they are evaluated here instead:
+
+      findgen(1025) / (2048.0 * 140.e-3)
+      [ 3.6 * ( (4.5^(1.0/32))^(0.5 + findgen(96)) ) ]
+
+   Grammar, with IDL's precedence: ^ binds tightest, then * and /, then + and
+   -, and unary minus applies after ^ (-2^2 is -4).  ^ groups right to left,
+   which no known DSDF depends on.
+
+      expr    = term {("+"|"-") term}
+      term    = unary {("*"|"/") unary}
+      unary   = ("-"|"+") unary | power
+      power   = primary ["^" unary]
+      primary = NUMBER | "findgen" "(" expr ")" | "(" expr ")" | "[" expr "]"
+
+   The arithmetic is single precision, as IDL's findgen() is, so the values
+   match what the das1 servers sent.  An operation between two arrays needs
+   them to be the same length.  More functions can be added to primary as
+   DSDFs that use them turn up. */
+
+#define _EV_FINDGEN_MAX 1048576  /* sanity limit on findgen(N) */
+#define _EV_DEPTH_MAX   64       /* nested ( and [, keeps the recursion shallow */
+
+typedef struct dsdf_ev_val {
+	float  fScalar;  /* the value when pArr is NULL */
+	float* pArr;     /* else uLen values, owned */
+	size_t uLen;
+} _EvVal;
+
+typedef struct dsdf_ev {
+	const char* sExpr;  /* whole expression, for messages */
+	const char* p;      /* read point */
+	int nDepth;
+	bool bErr;
+} _Ev;
+
+static _EvVal _ev_expr(_Ev* pEv);
+static _EvVal _ev_unary(_Ev* pEv);
+
+static void _ev_skip(_Ev* pEv)
 {
-	size_t uWrote = 0;
-	char sBuf[8096] = {'\0'};
-	FILE* pPipe = NULL;
-	double* pVals = NULL;
-	const char* pRead = NULL;
-	
-	/* build the command string */
-	uWrote = snprintf(sBuf, 1023, "%s -quiet -e \"a = %s & print, size(a, "
-			"/N_ELEMENTS) & print, a\"", g_sIdlBin, sArrayDef);
+	while(isspace((unsigned char)*(pEv->p))) ++(pEv->p);
+}
 
-	/* open pipe to IDL */
-	if( (pPipe = popen(sBuf, "r")) == NULL ) {
-		daserrf(23, "Could not open IDL process via %s\n", sBuf);
-		return NULL;
+static void _ev_free(_EvVal* pVal)
+{
+	free(pVal->pArr);
+	pVal->pArr = NULL;
+}
+
+/* Reports the first error only, later calls just unwind */
+static _EvVal _ev_fail(_Ev* pEv, const char* sWhy)
+{
+	if(!pEv->bErr)
+		daserrf(23, "In y_coordinate '%.60s%s': %s %s%.20s%s", pEv->sExpr,
+			(strlen(pEv->sExpr) > 60) ? "..." : "", sWhy,
+			(*(pEv->p) == '\0') ? "at the end" : "at '", pEv->p,
+			(*(pEv->p) == '\0') ? "" : "'");
+	pEv->bErr = true;
+	_EvVal val = {0.0f, NULL, 0};
+	return val;
+}
+
+/* IDL names are not case sensitive */
+static bool _ev_word(_Ev* pEv, const char* sWord)
+{
+	size_t u = 0;
+	for(; sWord[u] != '\0'; ++u)
+		if(tolower((unsigned char)pEv->p[u]) != sWord[u]) return false;
+	if(isalnum((unsigned char)pEv->p[u]) || (pEv->p[u] == '_')) return false;
+	pEv->p += u;
+	return true;
+}
+
+/* Combine a and b element-wise, a scalar pairs with every element of an
+   array.  Both are consumed, the result reuses an array operand's storage. */
+static _EvVal _ev_binop(_Ev* pEv, char cOp, _EvVal a, _EvVal b)
+{
+	if((a.pArr != NULL) && (b.pArr != NULL) && (a.uLen != b.uLen)){
+		_ev_free(&a);
+		_ev_free(&b);
+		return _ev_fail(pEv, "arrays of different lengths");
 	}
-
-	/* The first line should be the number of elements in the array */
-	memset(sBuf, 0, uWrote);
-	if((fgets(sBuf, 8095, pPipe) == NULL) || (sscanf(sBuf, " %zu ", pLen) != 1)){
-		daserrf(23, "Couldn't get the number of elements in %s", sBuf);
-		pclose(pPipe);
-		return NULL;
-	}
-
-	if ((pVals = (double*) calloc(*pLen, sizeof (double))) == NULL) {
-		daserrf(23, "Couldn't allocate an array of %zu doubles", *pLen);
-		return NULL;
-	}
-
-	size_t uTag = 0;
-	while(fgets(sBuf, 8095, pPipe) != NULL) {
-		pRead = sBuf;
-		while (isspace(*pRead) && *pRead != '\n' && *pRead != '0') pRead++;
-		if( sscanf(pRead, "%lf", pVals + uTag) != 1){
-			daserrf(23, "Error next value at %s ", pRead);
-			return NULL;
+	_EvVal r = (a.pArr != NULL) ? a : b;
+	size_t uLen = (r.pArr != NULL) ? r.uLen : 1;
+	for(size_t u = 0; u < uLen; ++u){
+		float x = (a.pArr != NULL) ? a.pArr[u] : a.fScalar;
+		float y = (b.pArr != NULL) ? b.pArr[u] : b.fScalar;
+		float z;
+		switch(cOp){
+		case '+': z = x + y; break;
+		case '-': z = x - y; break;
+		case '*': z = x * y; break;
+		case '/': z = x / y; break;
+		default:  z = powf(x, y); break;
 		}
-		uTag++;
-		if(uTag >= *pLen) break;
+		if(r.pArr != NULL) r.pArr[u] = z;
+		else r.fScalar = z;
 	}
-	
-	if(uTag != *pLen){
-		daserrf(23, "Only read %zu of %zu yTags", uTag, *pLen);
+	if((a.pArr != NULL) && (b.pArr != NULL)) free(b.pArr);  /* r holds a's */
+	return r;
+}
+
+/* The part between ( and ), or [ and ] */
+static _EvVal _ev_group(_Ev* pEv, char cClose)
+{
+	if(++(pEv->nDepth) > _EV_DEPTH_MAX) return _ev_fail(pEv, "nested too deeply");
+	_EvVal val = _ev_expr(pEv);
+	--(pEv->nDepth);
+	if(pEv->bErr) return val;
+	_ev_skip(pEv);
+	if(*(pEv->p) != cClose){
+		_ev_free(&val);
+		return _ev_fail(pEv, (cClose == ')') ? "expected ')'" : "expected ']'");
+	}
+	++(pEv->p);
+	return val;
+}
+
+static _EvVal _ev_primary(_Ev* pEv)
+{
+	_EvVal val = {0.0f, NULL, 0};
+	_ev_skip(pEv);
+	char c = *(pEv->p);
+
+	if(c == '('){ ++(pEv->p); return _ev_group(pEv, ')'); }
+	if(c == '['){ ++(pEv->p); return _ev_group(pEv, ']'); }
+
+	if(_ev_word(pEv, "findgen")){
+		_ev_skip(pEv);
+		if(*(pEv->p) != '(') return _ev_fail(pEv, "expected '(' after findgen");
+		++(pEv->p);
+		_EvVal n = _ev_group(pEv, ')');
+		if(pEv->bErr) return n;
+		if(n.pArr != NULL){
+			_ev_free(&n);
+			return _ev_fail(pEv, "findgen() takes a single number");
+		}
+		if(!(n.fScalar >= 1.0f) || (n.fScalar > _EV_FINDGEN_MAX))
+			return _ev_fail(pEv, "findgen() length out of range");
+		val.uLen = (size_t)n.fScalar;  /* IDL truncates a fraction too */
+		if((val.pArr = (float*)malloc(val.uLen * sizeof(float))) == NULL)
+			return _ev_fail(pEv, "out of memory");
+		for(size_t u = 0; u < val.uLen; ++u) val.pArr[u] = (float)u;
+		return val;
+	}
+
+	if(isdigit((unsigned char)c) || (c == '.')){
+		char* pEnd = NULL;
+		val.fScalar = strtof(pEv->p, &pEnd);
+		if(pEnd == pEv->p) return _ev_fail(pEv, "expected a number");
+		pEv->p = pEnd;
+		return val;
+	}
+
+	return _ev_fail(pEv, "expected a number, findgen(), '(' or '['");
+}
+
+static _EvVal _ev_power(_Ev* pEv)
+{
+	_EvVal a = _ev_primary(pEv);
+	if(pEv->bErr) return a;
+	_ev_skip(pEv);
+	if(*(pEv->p) != '^') return a;
+	++(pEv->p);
+	_EvVal b = _ev_unary(pEv);
+	if(pEv->bErr){ _ev_free(&a); return b; }
+	return _ev_binop(pEv, '^', a, b);
+}
+
+static _EvVal _ev_unary(_Ev* pEv)
+{
+	_ev_skip(pEv);
+	char c = *(pEv->p);
+	if((c == '-') || (c == '+')){
+		++(pEv->p);
+		_EvVal val = _ev_unary(pEv);
+		if(pEv->bErr || (c == '+')) return val;
+		_EvVal neg = {-1.0f, NULL, 0};
+		return _ev_binop(pEv, '*', neg, val);
+	}
+	return _ev_power(pEv);
+}
+
+static _EvVal _ev_term(_Ev* pEv)
+{
+	_EvVal a = _ev_unary(pEv);
+	while(!pEv->bErr){
+		_ev_skip(pEv);
+		char c = *(pEv->p);
+		if((c != '*') && (c != '/')) break;
+		++(pEv->p);
+		_EvVal b = _ev_unary(pEv);
+		if(pEv->bErr){ _ev_free(&a); return b; }
+		a = _ev_binop(pEv, c, a, b);
+	}
+	return a;
+}
+
+static _EvVal _ev_expr(_Ev* pEv)
+{
+	_EvVal a = _ev_term(pEv);
+	while(!pEv->bErr){
+		_ev_skip(pEv);
+		char c = *(pEv->p);
+		if((c != '+') && (c != '-')) break;
+		++(pEv->p);
+		_EvVal b = _ev_term(pEv);
+		if(pEv->bErr){ _ev_free(&a); return b; }
+		a = _ev_binop(pEv, c, a, b);
+	}
+	return a;
+}
+
+static double* _dsdf_evalArray(const char* sExpr, size_t* pLen)
+{
+	*pLen = 0;
+	_Ev ev = {sExpr, sExpr, 0, false};
+	_EvVal val = _ev_expr(&ev);
+	if(!ev.bErr){
+		_ev_skip(&ev);
+		if(*(ev.p) != '\0'){
+			_ev_free(&val);
+			_ev_fail(&ev, "unexpected text");
+		}
+	}
+	if(ev.bErr) return NULL;
+
+	size_t uLen = (val.pArr != NULL) ? val.uLen : 1;
+	double* pOut = (double*)calloc(uLen, sizeof(double));
+	if(pOut == NULL){
+		_ev_free(&val);
+		daserrf(23, "Couldn't allocate an array of %zu doubles", uLen);
 		return NULL;
 	}
-	
-	/* consume all the output so IDL doesn't complain when the stream is closed */
-	while(fgets(sBuf, 8095, pPipe) != NULL){ /* drain */ }
-
-   pclose(pPipe);
-
-	return pVals;
+	for(size_t u = 0; u < uLen; ++u)
+		pOut[u] = (val.pArr != NULL) ? val.pArr[u] : val.fScalar;
+	_ev_free(&val);
+	*pLen = uLen;
+	return pOut;
 }
 
 /* ************************************************************************* */
-/* Parse Text String into a double array, invoke IDL if needed */
+/* Parse Text String into a double array, a das1 IDL expression if need be */
 
 double* dasdsdf_newDoubles(const char* sArray, size_t* pLen) 
 {
@@ -320,9 +492,9 @@ double* dasdsdf_newDoubles(const char* sArray, size_t* pLen)
 		}
 	}
 	
-	/* Doesn't look like an array I can parse, let IDL take a crack at it */
-	if(!bIsArray) 
-		return dsdf_valToArrayIDL(sArray, pLen);
+	/* Not a plain list of numbers, das1 DSDFs give some arrays as IDL code */
+	if(!bIsArray)
+		return _dsdf_evalArray(sArray, pLen);
 	
 	/* Okay, it's up to me now */
 	if(*pLen == 0){
@@ -342,9 +514,11 @@ double* dasdsdf_newDoubles(const char* sArray, size_t* pLen)
 		
 		if(isdigit(c) || c == 'E' || c == 'e' || c == '+' || c == '-' || c == '.'){
 			if(!bInNum){
+				/* Only number characters, but not a list of numbers, "1 + 2"
+				   for example */
 				if( sscanf(p, "%lf", pWrite) != 1){
-					daserrf(23, "Couldn't read 1st value at: %s", p);
-					return NULL;
+					free(pVals);
+					return _dsdf_evalArray(sArray, pLen);
 				}
 				pWrite++;
 			}

@@ -43,32 +43,34 @@ extern "C" {
 DAS_API DasDesc* new_DasDesc_dsdf(const char* sFileName);
 
 
-/** Helper function to parse a DSDF value as a double array
+/** Parse a DSDF value as an array of doubles
  *
- * Certain Das1 DSDF values such as the y_coordinate contained executable
- * IDL code instead of a simple array of values.  If a global IDL executable
- * has been set via dasdsdf_setIdlBin, then any arrays this function cannot 
- * parse will be handed by an IDL subprocess.
- * 
- * @param[in] sValue - The DSDF value to parse
- * @param[out] pLen - a pointer to a size_t that will receive the length of
- *                    the returned double array
+ * Most array values are plain lists of numbers, with or without IDL's
+ * brackets and commas:
+ * @code
+ *   y_coordinate = [10.0, 17.8, 31.6, 56.2, 100.0]
+ * @endcode
  *
- * @return - A pointer to an array of doubles allocated on the heap, or NULL
- *           if parsing failed.
+ * Das1 DSDFs often wrote y_coordinate as an IDL expression instead, which the
+ * das1 servers ran through IDL.  The expressions known are arithmetic on
+ * findgen(N), the floats 0 to N-1, and are evaluated here without IDL:
+ * @code
+ *   y_coordinate = findgen(1025) / (2048.0 * 140.e-3)
+ *   y_coordinate = [ 3.6 * ( (4.5^(1.0/32))^(0.5 + findgen(96)) ) ]
+ * @endcode
+ * Numbers, findgen(), + - * / ^, unary signs, parentheses and an outer pair
+ * of brackets are understood, with IDL's operator precedence.  The arithmetic
+ * is single precision, as IDL's findgen() is, so the values match what the
+ * das1 servers sent.  Anything else fails with an error naming the text.
+ *
+ * @param[in] sValue The DSDF value to parse
+ * @param[out] pLen Receives the length of the returned array, 0 on failure
+ *
+ * @return An array of doubles allocated on the heap, free it with free(),
+ *         or NULL if the value could not be parsed.
  */
 DAS_API double* dasdsdf_newDoubles(const char* sValue, size_t* pLen); 
 
-
-/** Set the location of the IDL binary.  
- *
- * By default the library does not know how to find IDL, use this function
- * to set the location of the idl startup program.  Note that IDL is not
- * needed when parsing Das 2.2 (or higher) compliant DSDF files.  Only programs
- * that read older Das1 DSDF files may have the need to call IDL.
- */
-DAS_API const char* dasdsdf_setIdlBin(const char* sIdlBin);
-	
 
 
 /** Normalize a general reader command line parameter set. 

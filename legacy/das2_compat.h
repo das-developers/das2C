@@ -1150,7 +1150,7 @@ static inline void _das2_compat_tt2K_to_utc(
 /* dsdf.h */
 #define dsdf_parse               new_DasDesc_dsdf
 #define dsdf_valToArray          dasdsdf_newDoubles
-#define dsdf_setIdlBin           dasdsdf_setIdlBin
+#define dsdf_setIdlBin(...)      dsdf_setIdlBin_removed__y_coordinate_expressions_are_evaluated_without_IDL
 #define dsdf_valToNormParam      dasdsdf_normParam
 
 /* http.h */

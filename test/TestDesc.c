@@ -50,6 +50,7 @@
 #include <das3/core.h>
 #include <das3/desc_p.h>   /* tests link the static archive, DasDesc_init on the stack */
 #include <das3/prop_p.h>   /* DasProp_size, for the slot invariant */
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 #define CHECK(expr) \
 	if(!(expr)){ \
@@ -900,25 +901,24 @@ int main(int argc, char** argv)
 	DasDesc_init(&desc, DASDESCTYPE_UNK, NULL);
 
 	int nRet = 0;
-	printf("INFO: ======== ERROR lines below are intentional, provoked by negative checks ========\n");
-	if((nRet = test_single(&desc)) != 0) return nRet;
-	if((nRet = test_range(&desc)) != 0)  return nRet;
-	if((nRet = test_set(&desc)) != 0)    return nRet;
-	if((nRet = test_overwrite()) != 0)   return nRet;
-	if((nRet = test_limits()) != 0)      return nRet;
-	if((nRet = test_refused()) != 0)     return nRet;
-	if((nRet = test_alias()) != 0)       return nRet;
-	if((nRet = test_live_index()) != 0)  return nRet;
-	if((nRet = test_daslimit()) != 0)    return nRet;
-	if((nRet = test_pkt_ytag_style()) != 0) return nRet;
-	if((nRet = test_stream_ids()) != 0)  return nRet;
-	if((nRet = test_write_ids()) != 0)   return nRet;
-	if((nRet = test_write_order()) != 0) return nRet;
-	if((nRet = test_xml_escape()) != 0)  return nRet;
-	if((nRet = test_double_ary()) != 0)  return nRet;
-	if((nRet = test_val_strs()) != 0)    return nRet;
-	if((nRet = test_val_numeric()) != 0) return nRet;
-	printf("INFO: ======== end of intentional errors, the verdict follows ========\n");
+	ExpectLog cap;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_single(&desc))) != 0)    return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_range(&desc))) != 0)     return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_set(&desc))) != 0)       return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_overwrite())) != 0)      return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_limits())) != 0)         return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_refused())) != 0)        return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_alias())) != 0)          return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_live_index())) != 0)     return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_daslimit())) != 0)       return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_pkt_ytag_style())) != 0) return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_stream_ids())) != 0)     return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_write_ids())) != 0)      return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_write_order())) != 0)    return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_xml_escape())) != 0)     return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_double_ary())) != 0)     return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_val_strs())) != 0)       return nRet;
+	if((nRet = EXPECT_LOG_CASE(&cap, test_val_numeric())) != 0)    return nRet;
 
 	DasDesc_freeProps(&desc);
 	printf("INFO: TestDesc: all descriptor property checks passed\n");

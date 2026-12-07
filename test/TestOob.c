@@ -38,6 +38,7 @@
 #include <string.h>
 
 #include <das3/core.h>
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 static int g_fails = 0;
 #define FAIL(...) do{ printf("FAIL (line %d): ", __LINE__); printf(__VA_ARGS__); \
@@ -264,22 +265,18 @@ static void test_dasio(int nVer)
 	remove(sFile);
 }
 
-/* The refusals tested here are deliberate, so their daserrf() messages
-   are dropped; everything else prints as usual.  The return codes are what
-   the checks look at. */
-static void _dropErrors(const DasLogMsg* pMsg, void* pUser)
-{
-	(void)pUser;
-	if(pMsg->errCode == DAS_OKAY) daslog_stderr(pMsg, NULL);
-}
-
 /* ************************************************************************* */
 
 int main(int argc, char** argv)
 {
-	DasLogHook hook = {_dropErrors, NULL};
-	daslib_init(argv[0], DASERRDISP_RET, DASLOG_INFO, &hook);
+	daslib_init(argv[0], DASERRDISP_RET, DASLOG_INFO, NULL);
 
+	/* The refusals tested here log errors, the return codes are what the
+	   checks look at.  FAIL() counts in g_fails, so a stretch failed if the
+	   count moved. */
+	ExpectLog cap;
+	int nWas = g_fails;
+	expect_log_begin(&cap);
 	test_lookup();
 	test_escape();
 
@@ -291,12 +288,18 @@ int main(int argc, char** argv)
 	if(DasIO_addProc(pIo, &zero) >= 0)
 		FAIL("a zeroed DasIOProc was accepted");
 	del_DasIO(pIo);
+	expect_log_end(&cap, "test_lookup, test_escape and DasIO_addProc", g_fails - nWas);
 
-	printf("INFO: ======== ERROR lines below are intentional, provoked by negative checks ========\n");
-	fflush(stdout);
+	nWas = g_fails;
+	expect_log_begin(&cap);
 	test_dasio(2);
+	expect_log_end(&cap, "test_dasio for das2", g_fails - nWas);
+
+	nWas = g_fails;
+	expect_log_begin(&cap);
 	test_dasio(3);
-	printf("INFO: ======== end of intentional errors, the verdict follows ========\n");
+	expect_log_end(&cap, "test_dasio for das3", g_fails - nWas);
+
 	if(g_fails > 0){
 		printf("ERROR: TestOob had %d failure(s)\n", g_fails);
 		return 15;

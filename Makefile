@@ -76,9 +76,34 @@ BLD_CDF=1
 endif
 endif
 
+# SHARED=yes also builds libdas3 as a shared library, and the utility programs
+# link it instead of libdas3.a, as the Windows builds do with das3.dll.  Linux
+# and MacOS only.  It has a build directory of its own, so the two builds can
+# sit side by side and neither one relinks the other.  The test and legacy
+# programs link libdas3.a either way.  Any value but "yes" is the static build.
+SHARED?=no
+
 C_HDR_DIR:=$(CURDIR)
+ifeq ($(SHARED),yes)
+BUILD_DIR:=build_dyn.$(N_ARCH)
+else
 BUILD_DIR:=build.$(N_ARCH)
+endif
 C_BUILD_DIR:=$(CURDIR)/$(BUILD_DIR)
+
+# The library version, from the one place it is kept.  The shared library's
+# file name carries all of it, see the platform makefiles for why.
+DAS_VER:=$(shell sed -n 's/.*"version-string": *"\([^"]*\)".*/\1/p' vcpkg.json)
+
+# The path from INST_NAT_BIN to INST_NAT_LIB, "../lib" for the default
+# layout, which the SHARED=yes programs use to find the library.  Done in make
+# because MacOS realpath has no --relative-to.  Splitting on / also drops the
+# empty parts N_ARCH=/ leaves.  Both must be absolute paths without . or ..
+# parts.
+_das_relpath=$(if $(and $(firstword $1),$(filter $(firstword $1),$(firstword $2))),$(call _das_relpath,$(wordlist 2,999,$1),$(wordlist 2,999,$2)),$(patsubst %,..,$1) $2)
+_das_empty:=
+_das_space:=$(_das_empty) $(_das_empty)
+INST_BIN_TO_LIB:=$(subst $(_das_space),/,$(strip $(call _das_relpath,$(subst /, ,$(INST_NAT_BIN)),$(subst /, ,$(INST_NAT_LIB)))))
 
 # Downloaded sources and the dependency builds made from them (CDF, CSPICE).
 # Beside the build directory rather than in it, so clean can remove all of

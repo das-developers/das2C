@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include <das3/core.h>
+#include "expect_log.h"   /* holds the errors negative checks provoke */
 
 /* ************************************************************************* */
 /* Running digest, FNV-1a 64-bit */
@@ -722,12 +723,12 @@ int main(int argc, char** argv)
 		return 13;
 	}
 
-	printf("INFO: ERROR log lines below are intentional, provoked by negative checks\n");
-	if(selfChecks() != 0)
+	ExpectLog cap;
+	if(EXPECT_LOG_CASE(&cap, selfChecks()) != 0)
 		return 64;
-	if(bigPacketChecks() != 0)
+	if(EXPECT_LOG_CASE(&cap, bigPacketChecks()) != 0)
 		return 64;
-	if(paddedTagChecks("examples/ex12_sounder_xyz.d3t") != 0)
+	if(EXPECT_LOG_CASE(&cap, paddedTagChecks("examples/ex12_sounder_xyz.d3t")) != 0)
 		return 64;
 
 	int nFailed = 0;
@@ -746,6 +747,9 @@ int main(int argc, char** argv)
 			return 64;
 		}
 
+		/* Some fixtures are meant to be refused, the errors they log are
+		   held and shown only if the file's checks fail */
+		expect_log_begin(&cap);
 		das_errcode nPullRet = pullParse(argv[i], false);
 		uint64_t uPullHash = g_uHash;
 
@@ -794,6 +798,7 @@ int main(int argc, char** argv)
 			}
 		}
 		free(pData);
+		expect_log_end(&cap, argv[i], bOk ? 0 : 1);
 
 		if(bOk){
 			if(nPullRet == DAS_OKAY)

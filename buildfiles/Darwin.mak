@@ -7,6 +7,9 @@
 #   make PREFIX=/opt/das install       Programs and schemas
 #   make PREFIX=/opt/das dev_install   Adds libdas3.a and headers
 #
+# Add SHARED=yes to any of the above for programs that run on a dynamic
+# libdas3, built in build_dyn.$(N_ARCH), see the top level Makefile.
+#
 # The SPICE and CDF programs are built by default, add SPICE=no and/or CDF=no
 # to any of the above to leave them out.  DFT=no leaves out the transform
 # code and FFTW, see the top level Makefile.
@@ -174,9 +177,18 @@ FFTW_DIR?=$(BREW_PREFIX)/opt/fftw
 
 # override, since an OPENSSL_DIR given on the command line would otherwise
 # send the compiler and linker somewhere other than the one built here
+#
+# ld64 has no --exclude-libs, see Linux.mak.  -hidden-l links a static
+# library with its names hidden instead, so that OpenSSL's stay out of the
+# SHARED=yes library's exports.  It finds the archive by search, and OpenSSL
+# is built here with no-shared, so the archive is all it can find there.
 ifeq ($(OPENSSL),source)
 override OPENSSL_DIR:=$(LOC_OPENSSL_INST)
+ifeq ($(SHARED),yes)
+SSL_LNK:=-L$(LOC_OPENSSL_INST)/lib -Wl,-hidden-lssl -Wl,-hidden-lcrypto
+else
 SSL_LNK:=$(LOC_OPENSSL_INST)/lib/libssl.a $(LOC_OPENSSL_INST)/lib/libcrypto.a
+endif
 else
 OPENSSL_DIR?=$(BREW_PREFIX)/opt/openssl@3
 SSL_LNK:=-L$(OPENSSL_DIR)/lib -lssl -lcrypto
@@ -219,9 +231,37 @@ endif
 # with "No rule to make target".
 CFLAGS:=$(CFLAGS) -MMD -MP
 
+# What the library itself links, taken before CSPICE joins LFLAGS below since
+# no library source calls CSPICE
+LIB_LFLAGS:=$(LFLAGS)
+
 ifeq ($(SPICE),yes)
 LFLAGS:=$(CSPICE_LIB) $(LFLAGS)
 CFLAGS:=$(CFLAGS) -I$(CSPICE_INC)
+endif
+
+# How the utility programs link libdas3, PROG_LIB being the file they wait on.
+#
+# SHARED=yes, see the top level Makefile and the same block in Linux.mak.
+# The full version is in the file name and the install name, and there are
+# no shorter names linked to it.  Undefined names are a link error for a
+# MacOS dylib without being asked.  -dead_strip_dylibs drops libdas3 from a
+# program that calls nothing in it.
+#
+# Programs find the library at @rpath, which is RUNPATH, then @loader_path,
+# their own directory.  The first is for the install, the second for the
+# tests: they run the programs from $(BD), and MacOS clears
+# DYLD_LIBRARY_PATH on the way through /bin/sh, so the Linux.mak way of
+# pointing them there does not work here.
+ifeq ($(SHARED),yes)
+DYN_LIB:=$(TARG).$(DAS_VER).dylib
+RUNPATH?=@loader_path/$(INST_BIN_TO_LIB)
+PROG_LIB:=$(BD)/$(DYN_LIB)
+PROG_LNK:=$(LDFLAGS) -Wl,-dead_strip_dylibs $(PROG_LIB) -Wl,-rpath,$(RUNPATH) \
+ -Wl,-rpath,@loader_path $(if $(filter yes,$(SPICE)),$(CSPICE_LIB)) -lz -lm -lpthread
+else
+PROG_LIB:=$(BD)/$(TARG).a
+PROG_LNK=$(PROG_LIB) $(LFLAGS)
 endif
 
 
@@ -250,14 +290,17 @@ BUILD_TEST_PROGS = $(patsubst %,$(BD)/%, $(TEST_PROGS))
 # Pattern rule for building object files from C source files.  Everything
 # else waits on the library, and the library waits on the downloaded CSPICE
 # and CDF headers, keeping parallel builds (make -j) in order.
+# Library objects hide everything not marked DAS_API, so the shared library
+# exports what a Windows DLL does.  The same objects go into $(TARG).a, where
+# visibility has no effect on a static link.
 $(BD)/%.o:das3/%.c | $(BD) build_dep
-	$(CC) -c $(CFLAGS) -o $@ $<
+	$(CC) -c $(CFLAGS) -fvisibility=hidden -o $@ $<
 
 $(BD)/%.o:utilities/%.c $(BD)/$(TARG).a | $(BD)
 	$(CC) -c $(CFLAGS) -o $@ $<
 
-$(BD)/%:$(BD)/%.o | $(BD)
-	$(CC) $(CFLAGS) $< $(BD)/$(TARG).a $(LFLAGS) -o $@
+$(BD)/%:$(BD)/%.o $(PROG_LIB) | $(BD)
+	$(CC) $(CFLAGS) $< $(PROG_LNK) -o $@
 
 # Pattern rule for building single file test and example programs
 $(BD)/%:test/%.c $(BD)/$(TARG).a | $(BD)
@@ -296,9 +339,9 @@ $(DESTDIR)$(INST_NAT_BIN)/%:$(BD)/%
 
 ## Explicit Rules  ###########################################################
 
-# Programs link $(TARG).a.  No dynamic library is built, shipping one means
-# supporting its ABI.
-build: build_dep $(BD)/$(TARG).a $(BUILD_UTIL_PROGS) $(BUILD_TEST_PROGS) | $(BD)
+# Programs link $(TARG).a, or with SHARED=yes the dynamic library, which is
+# built only then.  $(TARG).a is built both ways, the tests link it.
+build: build_dep $(BD)/$(TARG).a $(PROG_LIB) $(BUILD_UTIL_PROGS) $(BUILD_TEST_PROGS) | $(BD)
 build_static: build
 
 $(BD):
@@ -330,11 +373,17 @@ $(BD)/git_desc: FORCE | $(BD)
 	@echo '$(GIT_DESC)' | cmp -s - $@ || echo '$(GIT_DESC)' > $@
 
 $(BD)/util.o:das3/util.c $(BD)/git_desc | $(BD) build_dep
-	$(CC) -c $(CFLAGS) $(if $(GIT_DESC),-DDAS_GIT_DESC='"$(GIT_DESC)"') -o $@ $<
+	$(CC) -c $(CFLAGS) -fvisibility=hidden $(if $(GIT_DESC),-DDAS_GIT_DESC='"$(GIT_DESC)"') -o $@ $<
 
 $(BD)/$(TARG).a:$(BUILD_OBJS) $(BD)/lib_members | $(BD)
 	rm -f $@
 	ar rcs $@ $(BUILD_OBJS)
+
+ifeq ($(SHARED),yes)
+$(BD)/$(DYN_LIB):$(BUILD_OBJS) $(BD)/lib_members | $(BD)
+	$(CC) -dynamiclib $(CFLAGS) -o $@ $(BUILD_OBJS) \
+	 -install_name @rpath/$(DYN_LIB) $(LIB_LFLAGS)
+endif
 
 # Robert's tagged das1 reader breaks strict-aliasing expectations for C99
 # and thus should not be optimized least it provide incorrect output.
@@ -343,31 +392,30 @@ $(BD)/das2_from_tagged_das1.o:utilities/das2_from_tagged_das1.c $(BD)/$(TARG).a 
 	$(CC) -c $(CFLAGS) -O0 -fno-strict-aliasing -o $@ $<
 
 # override pattern rule for das2_bin_ratesec.c, it hase two object files
-$(BD)/das2_bin_ratesec:$(BD)/das2_bin_ratesec.o $(BD)/via.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) $^ $(LFLAGS) -o $@
-
-# override pattern rule for das2_psd, has extra libraries
-$(BD)/das2_psd:$(BD)/das2_psd.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) $^ $(LFLAGS) -o $@
+$(BD)/das2_bin_ratesec:$(BD)/das2_bin_ratesec.o $(BD)/via.o $(PROG_LIB)
+	$(CC) $(CFLAGS) $(BD)/das2_bin_ratesec.o $(BD)/via.o $(PROG_LNK) -o $@
 
 cdf:$(BD)/das3_cdf $(BD)/das3_from_cdf $(BD)/das2_from_cdf
 
-$(BD)/das3_cdf:utilities/das3_cdf.c $(BD)/$(TARG).a
-	@echo "An example CDF_INC value would be: /usr/local/include"
-	@echo "An example CDF_LIB value would be: /usr/local/lib/libcdf.a"
-	@if [ "$(CDF_INC)" = "" ] ; then echo "CDF_INC not set"; exit 3; fi
-	@if [ "$(CDF_LIB)" = "" ] ; then echo "CDF_LIB not set"; exit 3; fi
-	$(CC) $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $< $(BD)/$(TARG).a $(CDF_LIB) $(LFLAGS)
+# The CDF programs, and the file model the das?_from_cdf programs share,
+# compile against CDF's headers.  Compiled and linked in separate steps so
+# they link libdas3 the same way as the other programs.  libcdf.a goes before
+# libdas3, it needs the -lm and -lz that come after.
+CDF_OBJS:=$(patsubst %,$(BD)/%.o,$(CDF_PROGS))
 
-# The CDF file model is shared by the das?_from_cdf programs
-$(BD)/cdfmodel.o:utilities/cdfmodel.c utilities/cdfmodel.h $(BD)/$(TARG).a | $(BD)
+$(CDF_OBJS) $(BD)/cdfmodel.o:$(BD)/%.o:utilities/%.c $(BD)/$(TARG).a | $(BD)
+	@if [ "$(CDF_INC)" = "" ] ; then echo "CDF_INC not set, for example /usr/local/include"; exit 3; fi
 	$(CC) -c $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $<
 
-$(BD)/das3_from_cdf:utilities/das3_from_cdf.c utilities/cdfmodel.h $(BD)/cdfmodel.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $< $(BD)/cdfmodel.o $(BD)/$(TARG).a $(CDF_LIB) $(LFLAGS)
+$(BD)/cdfmodel.o $(BD)/das3_from_cdf.o $(BD)/das2_from_cdf.o:utilities/cdfmodel.h
 
-$(BD)/das2_from_cdf:utilities/das2_from_cdf.c utilities/cdfmodel.h $(BD)/cdfmodel.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $< $(BD)/cdfmodel.o $(BD)/$(TARG).a $(CDF_LIB) $(LFLAGS)
+$(BD)/das3_cdf:$(BD)/das3_cdf.o $(PROG_LIB) | $(BD)
+	@if [ "$(CDF_LIB)" = "" ] ; then echo "CDF_LIB not set, for example /usr/local/lib/libcdf.a"; exit 3; fi
+	$(CC) $(CFLAGS) $< $(CDF_LIB) $(PROG_LNK) -o $@
+
+$(BD)/das3_from_cdf $(BD)/das2_from_cdf:%:%.o $(BD)/cdfmodel.o $(PROG_LIB) | $(BD)
+	@if [ "$(CDF_LIB)" = "" ] ; then echo "CDF_LIB not set, for example /usr/local/lib/libcdf.a"; exit 3; fi
+	$(CC) $(CFLAGS) $< $(BD)/cdfmodel.o $(CDF_LIB) $(PROG_LNK) -o $@
 
 # Dependencies to fetch and build, plus the libcdf.dylib copy however CDF got
 # here
@@ -471,7 +519,23 @@ endif
 ifeq ($(CDF),yes)
 TEST_SETS:=$(TEST_SETS) test_cdf
 endif
+ifeq ($(SHARED),yes)
+TEST_SETS:=$(TEST_SETS) test_shared
+endif
 test:$(TEST_SETS)
+
+# SHARED=yes only, see the same target in Linux.mak.  MacOS prefixes C names
+# with an underscore.
+.PHONY: test_shared
+test_shared: $(BD)/$(DYN_LIB) $(BD)/das3_info
+	@echo "INFO: Checking that $(DYN_LIB) exports no names from static dependencies..."
+	@if nm -gU $(BD)/$(DYN_LIB) | \
+	  grep -E ' _(SSL_|EVP_|OPENSSL_|CRYPTO_|ERR_|BIO_|fftw_|XML_)'; then \
+		echo "ERROR: the names above leaked into $(DYN_LIB)"; exit 1; \
+	fi
+	@echo "INFO: Checking that the programs link $(DYN_LIB)..."
+	@otool -L $(BD)/das3_info | grep -q '@rpath/$(DYN_LIB)' || \
+	  { echo "ERROR: $(BD)/das3_info does not link $(DYN_LIB)"; exit 1; }
 
 
 test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
@@ -638,14 +702,24 @@ test_spice:$(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 	@$(BD)/TestSpice
 
 
+# With SHARED=yes the programs need the dynamic library in INST_NAT_LIB
+INST_DYN_LIB:=
+ifeq ($(SHARED),yes)
+INST_DYN_LIB:=$(DESTDIR)$(INST_NAT_LIB)/$(DYN_LIB)
+
+$(INST_DYN_LIB):$(BD)/$(DYN_LIB)
+	install -d -m 775 $(dir $@)
+	install -m 755 $< $@
+endif
+
 # Programs and schemas.  With CDF=yes and SPICE=yes UTIL_PROGS already holds
 # the CDF and SPICE programs.
 install:bin_install
 
-bin_install:$(INST_UTIL_PROGS) $(INST_SCHEMAS)
+bin_install:$(INST_UTIL_PROGS) $(INST_SCHEMAS) $(INST_DYN_LIB)
 
 # What a program needs to compile and link against the library, on top of
-# the above
+# the above.  libdas3.a only, the dynamic library is not for linking against.
 dev_install:bin_install $(DESTDIR)$(INST_NAT_LIB)/$(TARG).a $(INST_HDRS)
 
 .PHONY: install bin_install dev_install

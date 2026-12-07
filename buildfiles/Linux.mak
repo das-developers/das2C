@@ -179,9 +179,50 @@ endif
 # with "No rule to make target".
 CFLAGS:=$(CFLAGS) -MMD -MP
 
+# What the library itself links, taken before CSPICE joins LFLAGS below since
+# no library source calls CSPICE
+LIB_LFLAGS:=$(LFLAGS)
+
 ifeq ($(SPICE),yes)
 LFLAGS:=$(CSPICE_LIB) $(LFLAGS)
 CFLAGS:=$(CFLAGS) -I$(CSPICE_INC)
+endif
+
+# How the utility programs link libdas3, PROG_LIB being the file they wait on.
+#
+# SHARED=yes, see the top level Makefile.  The full version is in the file
+# name and the soname, and there are no libdas3.so or libdas3.so.3 links, so
+# nothing outside a package can say -ldas3 and pick it up.  That says there
+# is no ABI promise: a program runs on the libdas3 it was linked with.
+#
+# --exclude-libs keeps the names in any static archive linked into the
+# library (OpenSSL with OPENSSL=source, expat or FFTW if a packager points
+# LIBRARY_PATH at static ones) out of its export table, so it exports the
+# DAS_API names alone, as das3.dll does.  -z defs makes a missing dependency
+# a link error instead of a load error.
+#
+# The programs call none of OpenSSL, expat or FFTW directly, so those are not
+# on their link lines and a program that starts calling one fails to link.
+# CSPICE and CDF are, for the programs that use them, static as before.
+# --as-needed drops libdas3 from a program that calls nothing in it.
+#
+# RUNPATH is where an installed program looks for the library, relative to
+# its own directory by default so the install can move.  Set another one as
+# RUNPATH='$ORIGIN/...', quoted for the shell; make takes it as written.
+# --enable-new-dtags because RHEL's ld writes the older DT_RPATH without it,
+# Ubuntu's DT_RUNPATH, and only DT_RUNPATH yields to LD_LIBRARY_PATH.
+ifeq ($(SHARED),yes)
+DYN_LIB:=$(TARG).so.$(DAS_VER)
+ifeq ($(origin RUNPATH),undefined)
+RUNPATH:=$$ORIGIN/$(INST_BIN_TO_LIB)
+endif
+PROG_LIB:=$(BD)/$(DYN_LIB)
+PROG_LNK:=$(LDFLAGS) -Wl,--as-needed $(PROG_LIB) -Wl,--enable-new-dtags \
+ '-Wl,-rpath,$(value RUNPATH)' \
+ $(if $(filter yes,$(SPICE)),$(CSPICE_LIB)) -lz -lm -lpthread
+else
+PROG_LIB:=$(BD)/$(TARG).a
+PROG_LNK=$(PROG_LIB) $(LFLAGS)
 endif
 
 
@@ -210,17 +251,17 @@ BUILD_TEST_PROGS = $(patsubst %,$(BD)/%, $(TEST_PROGS))
 # Pattern rule for building object files from C source files.  Everything
 # else waits on the library, and the library waits on the downloaded CSPICE
 # and CDF headers, keeping parallel builds (make -j) in order.
-# Library objects hide everything not marked DAS_API, so $(TARG).so exports
-# what a Windows DLL does.  The same objects go into $(TARG).a, where
+# Library objects hide everything not marked DAS_API, so the shared library
+# exports what a Windows DLL does.  The same objects go into $(TARG).a, where
 # visibility has no effect on a static link.
 $(BD)/%.o:das3/%.c | $(BD) build_dep
 	$(CC) -c $(CFLAGS) -fvisibility=hidden -o $@ $<
 
 $(BD)/%.o:utilities/%.c $(BD)/$(TARG).a | $(BD)
 	$(CC) -c $(CFLAGS) -o $@ $<
-	
-$(BD)/%:$(BD)/%.o | $(BD)
-	$(CC) $(CFLAGS) $< $(BD)/$(TARG).a $(LFLAGS) -o $@ 
+
+$(BD)/%:$(BD)/%.o $(PROG_LIB) | $(BD)
+	$(CC) $(CFLAGS) $< $(PROG_LNK) -o $@
 		
 # Pattern rule for building single file test and example programs
 $(BD)/%:test/%.c $(BD)/$(TARG).a | $(BD)
@@ -271,21 +312,10 @@ $(DESTDIR)$(INST_NAT_BIN)/%:$(BD)/%
 
 ## Explicit Rules  ###########################################################
 
-# Building dependencies if needed
-#ifeq ($(BLD_CSPICE)$(BLD_CDF),00)
-
-#build: $(BD)/$(TARG).a $(BD)/$(TARG).so $(BUILD_UTIL_PROGS) $(BUILD_TEST_PROGS) | $(BD)
-#build_static: $(BD) $(BD)/$(TARG).a $(BUILD_UTIL_PROGS) $(BUILD_TEST_PROGS) | $(BD)
-
-#else
-
-# Programs link $(TARG).a.  The shared object is not part of the default build
-# or of any install: shipping one means supporting its ABI.  Ask for it by
-# name, make $(BD)/$(TARG).so, if you need one.
-build: build_dep $(BD)/$(TARG).a $(BUILD_UTIL_PROGS) $(BUILD_TEST_PROGS) | $(BD)
+# Programs link $(TARG).a, or with SHARED=yes the shared library, which is
+# built only then.  $(TARG).a is built both ways, the tests link it.
+build: build_dep $(BD)/$(TARG).a $(PROG_LIB) $(BUILD_UTIL_PROGS) $(BUILD_TEST_PROGS) | $(BD)
 build_static: build
-
-#endif
 
 $(BD):
 	@if [ ! -e "$(BD)" ]; then echo mkdir $(BD); \
@@ -323,10 +353,12 @@ $(BD)/$(TARG).a:$(BUILD_OBJS) $(BD)/lib_members | $(BD)
 	rm -f $@
 	ar rc $@ $(BUILD_OBJS)
 	
-$(BD)/$(TARG).so:$(BUILD_OBJS) $(BD)/lib_members | $(BD)
-	gcc -shared -o $@ $(BUILD_OBJS)
-	   
-	
+ifeq ($(SHARED),yes)
+$(BD)/$(DYN_LIB):$(BUILD_OBJS) $(BD)/lib_members | $(BD)
+	$(CC) -shared $(CFLAGS) -o $@ $(BUILD_OBJS) -Wl,-soname,$(DYN_LIB) \
+	 -Wl,-z,defs -Wl,--exclude-libs,ALL $(LIB_LFLAGS)
+endif
+
 # Robert's tagged das1 reader breaks strict-aliasing expectations for C99
 # and thus should not be optimized least it provide incorrect output. 
 # An explicit override to build a debug version instead is provided here.
@@ -336,31 +368,30 @@ $(BD)/das2_from_tagged_das1.o:utilities/das2_from_tagged_das1.c $(BD)/$(TARG).a 
 	$(CC) -c $(CFLAGS) -O0 -Wno-error -fno-strict-aliasing -o $@ $<
 	
 # override pattern rule for das2_bin_ratesec.c, it hase two object files
-$(BD)/das2_bin_ratesec:$(BD)/das2_bin_ratesec.o $(BD)/via.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) $^ $(LFLAGS) -o $@ 
+$(BD)/das2_bin_ratesec:$(BD)/das2_bin_ratesec.o $(BD)/via.o $(PROG_LIB)
+	$(CC) $(CFLAGS) $(BD)/das2_bin_ratesec.o $(BD)/via.o $(PROG_LNK) -o $@
 
-# override pattern rule for das2_psd, has extra libraries
-$(BD)/das2_psd:$(BD)/das2_psd.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) $^ $(LFLAGS) -o $@ 
-	
 cdf:$(BD)/das3_cdf $(BD)/das3_from_cdf $(BD)/das2_from_cdf
 
-$(BD)/das3_cdf:utilities/das3_cdf.c $(BD)/$(TARG).a
-	@echo "An example CDF_INC value would be: /usr/local/include"
-	@echo "An example CDF_LIB value would be: /usr/local/lib/libcdf.a"
-	@if [ "$(CDF_INC)" = "" ] ; then echo "CDF_INC not set"; exit 3; fi
-	@if [ "$(CDF_LIB)" = "" ] ; then echo "CDF_LIB not set"; exit 3; fi
-	$(CC) $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $< $(BD)/$(TARG).a $(CDF_LIB) $(LFLAGS)
+# The CDF programs, and the file model the das?_from_cdf programs share,
+# compile against CDF's headers.  Compiled and linked in separate steps so
+# they link libdas3 the same way as the other programs.  libcdf.a goes before
+# libdas3, it needs the -lm and -lz that come after.
+CDF_OBJS:=$(patsubst %,$(BD)/%.o,$(CDF_PROGS))
 
-# The CDF file model is shared by the das?_from_cdf programs
-$(BD)/cdfmodel.o:utilities/cdfmodel.c utilities/cdfmodel.h $(BD)/$(TARG).a | $(BD)
+$(CDF_OBJS) $(BD)/cdfmodel.o:$(BD)/%.o:utilities/%.c $(BD)/$(TARG).a | $(BD)
+	@if [ "$(CDF_INC)" = "" ] ; then echo "CDF_INC not set, for example /usr/local/include"; exit 3; fi
 	$(CC) -c $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $<
 
-$(BD)/das3_from_cdf:utilities/das3_from_cdf.c utilities/cdfmodel.h $(BD)/cdfmodel.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $< $(BD)/cdfmodel.o $(BD)/$(TARG).a $(CDF_LIB) $(LFLAGS)
+$(BD)/cdfmodel.o $(BD)/das3_from_cdf.o $(BD)/das2_from_cdf.o:utilities/cdfmodel.h
 
-$(BD)/das2_from_cdf:utilities/das2_from_cdf.c utilities/cdfmodel.h $(BD)/cdfmodel.o $(BD)/$(TARG).a
-	$(CC) $(CFLAGS) -Wno-unused -I$(CDF_INC) -o $@ $< $(BD)/cdfmodel.o $(BD)/$(TARG).a $(CDF_LIB) $(LFLAGS)
+$(BD)/das3_cdf:$(BD)/das3_cdf.o $(PROG_LIB) | $(BD)
+	@if [ "$(CDF_LIB)" = "" ] ; then echo "CDF_LIB not set, for example /usr/local/lib/libcdf.a"; exit 3; fi
+	$(CC) $(CFLAGS) $< $(CDF_LIB) $(PROG_LNK) -o $@
+
+$(BD)/das3_from_cdf $(BD)/das2_from_cdf:%:%.o $(BD)/cdfmodel.o $(PROG_LIB) | $(BD)
+	@if [ "$(CDF_LIB)" = "" ] ; then echo "CDF_LIB not set, for example /usr/local/lib/libcdf.a"; exit 3; fi
+	$(CC) $(CFLAGS) $< $(BD)/cdfmodel.o $(CDF_LIB) $(PROG_LNK) -o $@
 
 # Dependencies to fetch and build, plus the libcdf.so copy however CDF got here
 _DEPS:=
@@ -481,7 +512,36 @@ endif
 ifeq ($(CDF),yes)
 TEST_SETS:=$(TEST_SETS) test_cdf
 endif
+ifeq ($(SHARED),yes)
+TEST_SETS:=$(TEST_SETS) test_shared
+endif
 test:$(TEST_SETS)
+
+# The SHARED=yes programs look for the library relative to where they will be
+# installed, which finds nothing when the tests run them from $(BD), so every
+# recipe gets $(BD) on the loader path.  The RUNPATH that installed programs
+# use is not tested here, packagers check that.
+ifeq ($(SHARED),yes)
+export LD_LIBRARY_PATH:=$(CURDIR)/$(BD)$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
+endif
+
+# SHARED=yes only.  The library must export no names from a static archive
+# linked into it, see --exclude-libs above; these are the prefixes of the
+# ones that can be.  And the programs must actually run on it: das3_info
+# calls into the library, so it must name it as NEEDED, and must carry the
+# run path as DT_RUNPATH, see --enable-new-dtags above.
+.PHONY: test_shared
+test_shared: $(BD)/$(DYN_LIB) $(BD)/das3_info
+	@echo "INFO: Checking that $(DYN_LIB) exports no names from static dependencies..."
+	@if nm -D --defined-only $(BD)/$(DYN_LIB) | \
+	  grep -E ' (SSL_|EVP_|OPENSSL_|CRYPTO_|ERR_|BIO_|fftw_|XML_)'; then \
+		echo "ERROR: the names above leaked into $(DYN_LIB)"; exit 1; \
+	fi
+	@echo "INFO: Checking that the programs link $(DYN_LIB)..."
+	@readelf -d $(BD)/das3_info | grep -q 'NEEDED.*\[$(DYN_LIB)\]' || \
+	  { echo "ERROR: $(BD)/das3_info does not link $(DYN_LIB)"; exit 1; }
+	@readelf -d $(BD)/das3_info | grep -q '(RUNPATH)' || \
+	  { echo "ERROR: $(BD)/das3_info has no DT_RUNPATH"; exit 1; }
 
 
 test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
@@ -583,7 +643,7 @@ test_main: $(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 test_legacy: $(LEGACY_PROGS)
 	@echo "INFO: Running legacy test for v2.3.0 calls via das2_compat.h, $(BD)/legacy/TestCompat..."
 	@$(BD)/legacy/TestCompat $(BD)
-	CC=$(CC) legacy/das2_compat_poison_test.sh $(BD)  # each poison macro must stop the build
+	CC='$(CC)' legacy/das2_compat_poison_test.sh $(BD)  # each poison macro must stop the build
 	@echo "INFO: Running legacy test for the send.h writers, $(BD)/legacy/TestSend..."
 	$(BD)/legacy/TestSend send 2 > $(BD)/oob_send.d2s && $(BD)/legacy/TestSend read $(BD)/oob_send.d2s
 	$(BD)/legacy/TestSend send 3 > $(BD)/oob_send.d3t && $(BD)/legacy/TestSend read $(BD)/oob_send.d3t
@@ -695,14 +755,24 @@ test_spice:$(BD) $(BD)/$(TARG).a $(BUILD_TEST_PROGS) $(BUILD_UTIL_PROGS)
 	@$(BD)/TestSpice
 
 
+# With SHARED=yes the programs need the shared library in INST_NAT_LIB.  Mode
+# 755, rpm skips debug info for shared libraries that aren't executable.
+INST_DYN_LIB:=
+ifeq ($(SHARED),yes)
+INST_DYN_LIB:=$(DESTDIR)$(INST_NAT_LIB)/$(DYN_LIB)
+
+$(INST_DYN_LIB):$(BD)/$(DYN_LIB)
+	install -D -m 755 $< $@
+endif
+
 # Programs and schemas.  With CDF=yes and SPICE=yes UTIL_PROGS already holds
 # the CDF and SPICE programs.
 install:bin_install
 
-bin_install:$(INST_UTIL_PROGS) $(INST_SCHEMAS)
+bin_install:$(INST_UTIL_PROGS) $(INST_SCHEMAS) $(INST_DYN_LIB)
 
 # What a program needs to compile and link against the library, on top of
-# the above
+# the above.  libdas3.a only, the shared library is not for linking against.
 dev_install:bin_install $(DESTDIR)$(INST_NAT_LIB)/$(TARG).a $(INST_HDRS)
 
 .PHONY: install bin_install dev_install

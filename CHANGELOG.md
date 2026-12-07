@@ -40,6 +40,9 @@ Newest release first.
 
 ### API
 
+- `dasdsdf_newDoubles()` evaluates the IDL expressions in das1 DSDFs
+  directly without calling IDL and `dasdsdf_setIdlBin()` is removed.
+
 - `DasBuf_printfN()` writes formatted text of at most N bytes and returns
   the length the full text needed, so a caller can tell it didn't fit.
 
@@ -80,6 +83,23 @@ Newest release first.
 - `das2_from_cdf`: `<yscan>` yTags are sent in ascending order whatever the
   order of the DEPEND_1 table.
 
+- `das2_from_das1`: ephemeris readers (DSDF with `items`) are called as
+  `DSDF_FILE INTERVAL BEGIN END [PARAM ...]`, the order das2py-server
+  already sends.  Every PARAM reaches the reader, before INTERVAL for
+  ephemeris readers and after END for the others.  Only the last one used
+  to.  PARAMs are still split at spaces, but the shell no longer reads them.
+
+- `das2_from_das1`: no longer needs IDL, see `dasdsdf_newDoubles()`
+  above.  `-I` is accepted and ignored.  A DSDF that sets `das2Stream`,
+  `das3Stream` or `qstream` is refused, it describes a das2 or das3
+  reader.  zLabel is built from `z_parameter`, and `exampleRange`,
+  `exampleInterval` and `label(6)` and up are no longer copied into the
+  stream header.
+
+- `das2_from_das1`: a reader that fails ends the stream with a ServerError
+  exception and the program exits non-zero.  It used to exit 0 with no
+  data, which looked like an empty interval.
+
 ### Build
 
 - nmake builds on Windows report the source's `git describe` in
@@ -101,6 +121,21 @@ Newest release first.
 
 - macOS `make test` builds the utilities before using them, and runs
   TestDesc as the Linux build does.
+
+- `make SHARED=yes`, Linux and macOS: the utility programs link a shared
+  libdas3 (`libdas3.so.3.0.10`, `libdas3.3.0.10.dylib`), as the Windows
+  builds do with das3.dll.  Built in `build_dyn.`, `install` puts the
+  library in the `lib` directory beside `bin`, and the programs find it
+  relative to themselves.  The full version in the name means it's for
+  those programs, not to link against.  `RUNPATH` sets another place to
+  look.
+
+- Test programs hold the errors their negative checks provoke and print one
+  INFO line per case instead of an ERROR line per check.  A failing case
+  prints the messages it held.
+
+- `make test` passes a `CC` with options in it, such as
+  `CC='gcc -march=x86-64'`, through to the legacy compile tests.
 
 
 ## 3.0.9 - 2026-11-30
