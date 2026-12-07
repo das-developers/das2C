@@ -50,6 +50,6 @@ keywords:
 # its record metadata from .zenodo.json alone.  This file still drives
 # GitHub's "Cite this repository" button, so keep the two in step.  Zenodo
 # takes the version from the release tag.
-# version: 3.0.10
-# date-released: YYYY-MM-DD
-# doi: 10.5281/zenodo.NNNNNNN
+version: 3.0.10
+date-released: 2026-12-07
+doi: 10.5281/zenodo.24918723
