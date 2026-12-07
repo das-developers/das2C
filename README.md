@@ -5,6 +5,8 @@
 [![Windows](https://github.com/das-developers/das2C/actions/workflows/windows.yml/badge.svg?branch=master)](https://github.com/das-developers/das2C/actions/workflows/windows.yml)
 [![Emscripten](https://github.com/das-developers/das2C/actions/workflows/emscripten.yml/badge.svg?branch=master)](https://github.com/das-developers/das2C/actions/workflows/emscripten.yml)
 
+[![DOI](https://zenodo.org/badge/github/127206296.svg)](https://doi.org/10.5281/zenodo.24918722)
+
 Das servers typically provide data relavent to space plasma and magnetospheric
 physics research.  To retrieve data, an HTTP GET request is posted to a das 
 server by a client program and a self-describing stream of data values covering
