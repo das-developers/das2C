@@ -83,22 +83,9 @@ Newest release first.
 - `das2_from_cdf`: `<yscan>` yTags are sent in ascending order whatever the
   order of the DEPEND_1 table.
 
-- `das2_from_das1`: ephemeris readers (DSDF with `items`) are called as
-  `DSDF_FILE INTERVAL BEGIN END [PARAM ...]`, the order das2py-server
-  already sends.  Every PARAM reaches the reader, before INTERVAL for
-  ephemeris readers and after END for the others.  Only the last one used
-  to.  PARAMs are still split at spaces, but the shell no longer reads them.
-
-- `das2_from_das1`: no longer needs IDL, see `dasdsdf_newDoubles()`
-  above.  `-I` is accepted and ignored.  A DSDF that sets `das2Stream`,
-  `das3Stream` or `qstream` is refused, it describes a das2 or das3
-  reader.  zLabel is built from `z_parameter`, and `exampleRange`,
-  `exampleInterval` and `label(6)` and up are no longer copied into the
-  stream header.
-
-- `das2_from_das1`: a reader that fails ends the stream with a ServerError
-  exception and the program exits non-zero.  It used to exit 0 with no
-  data, which looked like an empty interval.
+- `das2_from_das1`: works again for das2py-server and dasFlex.  Readers
+  get every PARAM, a failed reader ends the stream with an exception, and
+  IDL is no longer needed.
 
 ### Build
 

@@ -188,6 +188,29 @@ const char* _nameFromLbl( const char* pLabel, char* sName, size_t uLen){
 	return sName;
 }
 
+/* Plane names must match [a-zA-Z][a-zA-Z0-9_.]*, but DSDF labels and
+   parameter names are free text, such as 'Io Phase'.  Runs of other
+   characters become one '_', and a leading non-letter gets a 'p' ahead of
+   it.  Returns NULL if nothing usable is left, so the caller can pick a
+   name of its own. */
+static const char* _planeName(const char* sIn, char* sOut, size_t uLen)
+{
+	if((sIn == NULL)||(uLen < 3)) return NULL;
+	size_t v = 0;
+	for(const char* p = sIn; (*p != '\0')&&(v < uLen - 1); ++p){
+		unsigned char c = (unsigned char)*p;
+		if(isalnum(c)||(c == '_')||(c == '.')){
+			if((v == 0)&&(!isalpha(c))) sOut[v++] = 'p';
+			if(v < uLen - 1) sOut[v++] = (char)c;
+		}
+		else if((v > 0)&&(sOut[v-1] != '_'))
+			sOut[v++] = '_';
+	}
+	while((v > 0)&&(sOut[v-1] == '_')) --v;
+	sOut[v] = '\0';
+	return (v > 0) ? sOut : NULL;
+}
+
 /* The stream descriptor is used to add some labels into the stream header,
  * nothing more. */
 DasPkt* createPktDesc(
@@ -209,6 +232,7 @@ DasPkt* createPktDesc(
 	
 	DasUnits     zUnits = NULL;
 	const char* pZName = NULL;
+	char sZName[64] = {'\0'};
 	char sZLabel[128] = {'u','n','l','a','b','e','l','e','d','\0'};
 	
 	double* pYTags = NULL;
@@ -252,7 +276,8 @@ DasPkt* createPktDesc(
 		}
 		
 		if(nItems == 1){
-			pPlane = new_DasPlane(DASPLANETYPE_Y, pYName, new_DasEnc_copy(pEnc4), yUnits);
+			if(_planeName(pYName, sYName, 64) == NULL) strcpy(sYName, "y");
+			pPlane = new_DasPlane(DASPLANETYPE_Y, sYName, new_DasEnc_copy(pEnc4), yUnits);
 			DasPkt_addPlane(pPkt, pPlane);
 		}
 		else{
@@ -260,7 +285,8 @@ DasPkt* createPktDesc(
 				sprintf(sKey, "label(%d)", i);
 				pLabel = DasDesc_val(pDsdf, sKey);
 				
-				if(_nameFromLbl(pLabel, sYName, 64) == NULL)
+				char sUpper[64];
+				if(_planeName(_nameFromLbl(pLabel, sUpper, 64), sYName, 64) == NULL)
 					snprintf(sYName, 63, "plane_%d", i );
 				
 				pPlane = new_DasPlane(DASPLANETYPE_Y, sYName, new_DasEnc_copy(pEnc4), yUnits);
@@ -284,6 +310,7 @@ DasPkt* createPktDesc(
 		strncpy(sZLabel, pZName, 128);
 	sZLabel[0] = toupper(sZLabel[0]);  /* Bill likes initial caps on labels */
 	DasDesc_setProp(pSd, "String", "zLabel", sZLabel);
+	if(_planeName(pZName, sZName, 64) == NULL) strcpy(sZName, "z");
 	
 	/* X-TAGGED-Y-SCAN */
 	if(strcmp(sForm, "x_tagged_y_scan") == 0){	
@@ -292,7 +319,7 @@ DasPkt* createPktDesc(
 			return NULL;
 		}
 		pYTags = dasdsdf_newDoubles(DasDesc_val(pDsdf, "y_coordinate"), &uYTags);
-		pPlane = new_DasPlane_yscan(pZName, new_DasEnc_copy(pEnc4), zUnits, uYTags, 
+		pPlane = new_DasPlane_yscan(sZName, new_DasEnc_copy(pEnc4), zUnits, uYTags, 
 		                             NULL, pYTags, yUnits);
 		DasDesc_setProp((DasDesc*)pPlane, "String", "yLabel", sYLabel);
 		DasDesc_setProp((DasDesc*)pPlane, "String", "zLabel", sZLabel);
@@ -302,10 +329,11 @@ DasPkt* createPktDesc(
 	
 	/* X-Y-Z SCATTER */
 	if(strcmp(sForm, "x_y_z") == 0){
-		pPlane = new_DasPlane(DASPLANETYPE_Y, pYName, new_DasEnc_copy(pEnc4), yUnits);
+		if(_planeName(pYName, sYName, 64) == NULL) strcpy(sYName, "y");
+		pPlane = new_DasPlane(DASPLANETYPE_Y, sYName, new_DasEnc_copy(pEnc4), yUnits);
 		DasPkt_addPlane(pPkt, pPlane);
 	
-		pPlane = new_DasPlane(DASPLANETYPE_Z, pZName, new_DasEnc_copy(pEnc4), zUnits);
+		pPlane = new_DasPlane(DASPLANETYPE_Z, sZName, new_DasEnc_copy(pEnc4), zUnits);
 		DasPkt_addPlane(pPkt, pPlane);
 		return pPkt;
 	}
@@ -469,12 +497,10 @@ static void _addWords(char* sCmd, const char* sArg)
 }
 
 /* Run the reader.  sRdr is the DSDF 'reader' value, used as written since it
-   may carry arguments of its own.  Ephemeris readers (sInterval != NULL) take
-   their arguments before the interval, the way those DSDFs already put them
-   in the reader value:
+   may carry arguments of its own, such as the target number of an ephemeris
+   reader.  Only ephemeris readers get an interval:
 
-      READER BEGIN END [PARAM ...]
-      READER [PARAM ...] INTERVAL BEGIN END
+      READER [INTERVAL] BEGIN END [PARAM ...]
 */
 FILE* openReader(
 	const char* sRdr, const char* sInterval, const char* sBeg, const char* sEnd,
@@ -488,17 +514,10 @@ FILE* openReader(
 	char* sCmd = (char*)calloc(uLen, sizeof(char));
 	strcpy(sCmd, sRdr);
 
-	if(sInterval == NULL){
-		_addArg(sCmd, sBeg, strlen(sBeg));
-		_addArg(sCmd, sEnd, strlen(sEnd));
-		for(int i = 0; i < nParams; ++i) _addWords(sCmd, aParams[i]);
-	}
-	else{
-		for(int i = 0; i < nParams; ++i) _addWords(sCmd, aParams[i]);
-		_addArg(sCmd, sInterval, strlen(sInterval));
-		_addArg(sCmd, sBeg, strlen(sBeg));
-		_addArg(sCmd, sEnd, strlen(sEnd));
-	}
+	if(sInterval != NULL) _addArg(sCmd, sInterval, strlen(sInterval));
+	_addArg(sCmd, sBeg, strlen(sBeg));
+	_addArg(sCmd, sEnd, strlen(sEnd));
+	for(int i = 0; i < nParams; ++i) _addWords(sCmd, aParams[i]);
 
 	fprintf(stderr, "[%s] exec: %s\n", g_sMyName, sCmd);
 	FILE* pCmd = popen(sCmd, "r");
@@ -594,14 +613,18 @@ void prnHelp()
 "  INTERVAL seconds, so INTERVAL is required for them.  For any other reader\n"
 "  an argument after END is a PARAM.\n"
 "\n"
-"  The reader named in DSDF_FILE is run as:\n"
+"  The reader named in DSDF_FILE is run with the same arguments in the same\n"
+"  order:\n"
 "\n"
-"     READER BEGIN END [PARAM ...]                most readers\n"
-"     READER [PARAM ...] INTERVAL BEGIN END       ephemeris readers\n"
+"     READER [INTERVAL] BEGIN END [PARAM ...]\n"
 "\n"
 "  READER is the DSDF 'reader' value as written, including any arguments it\n"
 "  carries.  PARAMs are split at spaces into separate arguments for the\n"
 "  reader, as das1 servers always did, but are not otherwise read by a shell.\n"
+"\n"
+"  The number of values in each record is taken from DSDF_FILE.  A PARAM that\n"
+"  makes the reader write more or fewer values per record can not be served\n"
+"  from the same DSDF_FILE, the records would be read misaligned.\n"
 "\n"
 "  If the reader fails, the stream ends with a ServerError exception and\n"
 "  das2_from_das1 exits with a non-zero status.\n"
