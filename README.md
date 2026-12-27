@@ -91,12 +91,12 @@ For a WebAssembly build of the library alone (no utilities), with emscripten's
 emsdk activated in the shell:
 
 ```bash
-$ make -f buildfiles/emscripten.mak
-$ make -f buildfiles/emscripten.mak test
+$ make OS=wasm
+$ make OS=wasm test
 
 # To rebuild
-$ make -f buildfiles/emscripten.mak clean     # Removes only das2C output
-$ make -f buildfiles/emscripten.mak distclean # Removes expat and FFTW as well
+$ make OS=wasm clean     # Removes only das2C output
+$ make OS=wasm distclean # Removes expat and FFTW as well
 ```
 
 Output lands in `build.wasm32/`.  The build expat and fftw and builds them

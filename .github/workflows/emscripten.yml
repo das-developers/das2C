@@ -1,4 +1,4 @@
-# Build das2C for WebAssembly with buildfiles/emscripten.mak on Ubuntu 24.04
+# Build das2C for WebAssembly with make OS=wasm on Ubuntu 24.04
 # and run the wasm test programs under node.  Regression testing only:
 # nothing is uploaded, the wasm archive is not a release file.  das2js is
 # the downstream that links it into a browser module.  release.yml still
@@ -60,9 +60,9 @@ jobs:
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           emcc --version
-          make -j"$(nproc)" -f buildfiles/emscripten.mak build_test
+          make -j"$(nproc)" OS=wasm build_test
 
       - name: Test
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          make -f buildfiles/emscripten.mak test
+          make OS=wasm test

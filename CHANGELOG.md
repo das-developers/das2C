@@ -8,6 +8,19 @@ if desired.
 Newest release first.
 
 
+## Unreleased
+
+- `das3/features.h` lists the default features for each operating system, as
+  `DAS2C_NET` and `DAS2C_DFT`, in place of `DASCONF_NO_NET` and `DAS_NO_DFT`.
+
+- `make OS=wasm` is the WebAssembly build.
+
+- `NET=yes|no` and `DFT=yes|no` override the defaults on Linux, macOS and wasm,
+  and changing one recompiles without a `make clean`.
+
+- The Linux and WebAssembly builds compile with `-Wundef`.
+
+
 ## 3.0.10 - 2026-12-06
 
 ### Fixes

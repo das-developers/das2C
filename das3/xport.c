@@ -29,12 +29,12 @@
 #include <string.h>
 #include <zlib.h>
 
-#include "defs.h"   /* first, it decides DASCONF_NO_NET */
+#include "defs.h"   /* first, it decides DAS2C_NET */
 
 #ifndef _WIN32
 #include <unistd.h>
 #include <sys/wait.h>
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 #include <sys/socket.h>
 #endif
 #else
@@ -43,7 +43,7 @@
 #define pclose _pclose
 #endif
 
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #endif
@@ -471,7 +471,7 @@ DasXport* new_DasXport_mem(void* pMem, size_t uLen, const char* sMode)
 /* ************************************************************************* */
 /* Sockets */
 
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 
 #ifdef _WIN32
 #define _XP_SOCK(n) ((SOCKET)(n))
@@ -723,7 +723,7 @@ DasXport* new_DasXport_sock(intptr_t nSock, const char* sMode)
 	return NULL;
 }
 
-#endif /* DASCONF_NO_NET */
+#endif /* DAS2C_NET */
 
 /* ************************************************************************* */
 /* Copying */

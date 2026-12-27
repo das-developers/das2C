@@ -103,8 +103,15 @@ endif
 # DFT=no, see the top level Makefile.  dft.c is the only source that calls
 # FFTW, and das2_psd the only program that needs dft.c.
 ifneq ($(DFT),yes)
-SRCS:=$(filter-out dft.c,$(SRCS))
+SRCS:=$(filter-out $(notdir $(DFT_SRCS)),$(SRCS))
 UTIL_PROGS:=$(filter-out das2_psd,$(UTIL_PROGS))
+endif
+
+# NET=no.  These programs take URLs or test the network sources
+ifneq ($(NET),yes)
+SRCS:=$(filter-out $(notdir $(NET_SRCS)),$(SRCS))
+UTIL_PROGS:=$(filter-out das_fetch das3_info das3_cdf,$(UTIL_PROGS))
+TEST_PROGS:=$(filter-out TestAuth TestCatalog TestCat TestCredMngr TestHttp,$(TEST_PROGS))
 endif
 
 ##############################################################################
@@ -123,21 +130,29 @@ YACC=bison
 #    by default and RHEL's does not, so non-literal format strings would only
 #    break the build on Debian derivatives
 
+# -Wundef stops on a DAS2C_* feature test that never saw das3/features.h,
+#    which would otherwise read as 0
+
 WARNINGS:=-Wall -Werror -Wno-deprecated-declarations -Wno-stringop-truncation \
- -Wformat -Wformat-security
+ -Wformat -Wformat-security -Wundef
 
 #-Wno-format-security
 
 
 DEFINES:=-DWISDOM_FILE=/etc/fftw/wisdom -D_XOPEN_SOURCE=600 -Wno-format-truncation
 
-# Without dft.c nothing calls FFTW, so it isn't linked.  DAS_NO_DFT keeps
-# daslib_init() in util.c from calling into dft.c.
+DEFINES:=$(DEFINES) $(FEATURE_DEFS)
+
+# Without dft.c nothing calls FFTW, so it isn't linked
 ifeq ($(DFT),yes)
 FFTW_LNK:=-lfftw3
 else
 FFTW_LNK:=
-DEFINES:=$(DEFINES) -DDAS_NO_DFT
+endif
+
+# Only the network sources and xport.c's TLS call OpenSSL
+ifneq ($(NET),yes)
+SSL_LNK:=
 endif
 
 # Optimization and debug info.  Override on the command line, packagers pass
@@ -332,6 +347,13 @@ $(DEPS_DIR):
 $(BD)/lib_members: FORCE | $(BD)
 	@echo '$(BUILD_OBJS)' | cmp -s - $@ || echo '$(BUILD_OBJS)' > $@
 
+# The explicit feature settings.  Rewritten only when they change, so that
+# switching to DFT=no and back recompiles without a make clean.
+$(BD)/features: FORCE | $(BD)
+	@echo '$(FEATURE_DEFS)' | cmp -s - $@ || echo '$(FEATURE_DEFS)' > $@
+
+$(BUILD_OBJS): $(BD)/features
+
 FORCE:
 .PHONY: FORCE
 
@@ -515,7 +537,13 @@ endif
 ifeq ($(SHARED),yes)
 TEST_SETS:=$(TEST_SETS) test_shared
 endif
+ifeq ($(NET),yes)
 test:$(TEST_SETS)
+else
+# Most of the suite reads its fixtures with das3_info, which NET=no leaves out
+test:
+	@echo "ERROR: make test needs the programs that NET=no leaves out" ; exit 1
+endif
 
 # The SHARED=yes programs look for the library relative to where they will be
 # installed, which finds nothing when the tests run them from $(BD), so every

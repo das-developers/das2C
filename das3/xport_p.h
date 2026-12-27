@@ -151,7 +151,7 @@ ptrdiff_t _DasXport_fail(DasXport* pBase, const char* sFmt, ...);
  * always borrowed. */
 DasXport* _new_DasXport_cfile(FILE* pFile, const char* sMode, bool bOwn);
 
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 
 /* OpenSSL's own tag for SSL, so this header needs no OpenSSL includes */
 struct ssl_st;

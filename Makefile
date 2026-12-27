@@ -1,4 +1,36 @@
 ##############################################################################
+# Which operating system to build for
+#
+#    make              This computer
+#    make OS=wasm      WebAssembly, where the browser essentially is the 
+#                        operating system
+#
+# The OS setting also picks the default features, see das3/features.h.  Settings
+# given on the command line, DFT=no for example, still win.
+#
+# Only taken from the command line, not the environment. Lowercase os= works as
+# well, as does any case for the value.
+
+# To add one, name it here and give its makefile in NAME_MAKEFILE
+CROSS_OSES:=wasm
+wasm_MAKEFILE:=buildfiles/emscripten.mak
+
+CROSS_OS:=$(strip $(foreach v,OS os,$(if $(filter command,$(firstword $(origin $v))),$($v))))
+ifneq ($(CROSS_OS),)
+CROSS_OS:=$(shell echo '$(CROSS_OS)' | tr 'A-Z' 'a-z')
+endif
+
+ifneq ($(CROSS_OS),)
+
+ifeq ($(filter $(CROSS_OSES),$(CROSS_OS)),)
+$(error No cross build for OS=$(CROSS_OS), use one of: $(CROSS_OSES).  Leave OS off to build for this computer)
+endif
+
+include $($(CROSS_OS)_MAKEFILE)
+
+else  # The rest of this file is the build for this computer
+
+##############################################################################
 # Generic definitions for: Native Programs
 ifeq ($(PREFIX),)
 ifeq ($(HOME),)
@@ -44,13 +76,16 @@ SPICE?=yes
 CDF?=yes
 
 # The transform code, das3/dft.c, and the FFTW library it calls are part of
-# the standard build as well.  DFT=no (or any value but "yes") leaves both
-# out, as buildfiles/emscripten.mak can: libdas3 then has no DasDft or DasPsd
-# functions, and das2_psd, the one program that needs them, is not built.
-# FFTW is GPL, so a program or module linked with it is too, see
-# THIRD-PARTY.txt.  Run make clean when changing DFT: util.c has to be
-# compiled again and make can't tell.
-DFT?=yes
+# the standard build as well.  DFT=no leaves both out: libdas3 then has no
+# DasDft or DasPsd functions, and das2_psd, the one program that needs them,
+# is not built.  FFTW is GPL, so a program or module linked with it is too,
+# see THIRD-PARTY.txt.
+#
+# NET=no leaves out sockets, TLS and the HTTP client, and with them OpenSSL and
+# the programs that take URLs.
+#
+# This gives DFT and NET their final values, with defaults from das3/features.h
+include buildfiles/features.mak
 
 BLD_CSPICE=0
 ifeq ($(SPICE),yes)
@@ -131,14 +166,12 @@ export INST_NAT_LIB
 export C_BUILD_DIR
 export C_HDR_DIR
 
-# The WebAssembly build is not selected here, use:
-#
-#   make -f buildfiles/emscripten.mak
-#
-# The windows build is not selected here either, use:
+# The windows build is not selected here, use:
 #
 #   nmake /f buildfiles\windows.mak
 #   -or-
 #   cmake --preset default
 
 include buildfiles/$(UNAME).mak
+
+endif  # CROSS_OS

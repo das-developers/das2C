@@ -24,7 +24,11 @@ LIB_SRCS = das3/array.c das3/buffer.c \
  das3/form.c das3/form_lin.c das3/form_pt.c das3/form_cplx.c \
  das3/form_rot.c das3/xport.c
 
-LIB_HDRS = das3/defs.h das3/time.h das3/util.h das3/str.h das3/log.h \
+# Left out with NET=no and DFT=no, see features.h
+NET_SRCS = das3/http.c das3/creds.c das3/catalog.c
+DFT_SRCS = das3/dft.c
+
+LIB_HDRS = das3/defs.h das3/features.h das3/time.h das3/util.h das3/str.h das3/log.h \
  das3/buffer.h das3/value.h das3/units.h das3/xport.h \
  das3/oper.h das3/datum.h das3/array.h das3/enc.h das3/desc.h \
  das3/dim.h das3/datset.h das3/plane.h das3/packet.h das3/stream.h \

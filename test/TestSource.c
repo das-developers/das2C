@@ -1242,7 +1242,7 @@ static void test_req(void)
 
 /* These two load nodes through DasCat, and catalog.c is not in the wasm
    build.  The rest of the file needs only source.c, req.c and node.c. */
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 static void test_node(void)
 {
 	printf("From a node tree:\n");
@@ -1319,7 +1319,7 @@ static void test_pick(void)
 	del_DasSrc(pSrc);
 	del_DasCat(pCat);
 }
-#endif /* DASCONF_NO_NET */
+#endif /* DAS2C_NET */
 
 int main(int argc, char** argv)
 {
@@ -1337,7 +1337,7 @@ int main(int argc, char** argv)
 	test_xor();
 	test_suffix();
 	test_req();
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 	test_node();
 	test_pick();
 #endif

@@ -27,6 +27,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include <das3/features.h>
 
 #ifndef _das_defs_h_
 #define _das_defs_h_
@@ -98,11 +99,6 @@
 #endif  /* _WIN32 */
 #endif  /* __sun */
 #endif  /* __linux */
-
-/* disable code that needs sockets for wasm targets */
-#ifdef __EMSCRIPTEN__
-#define DASCONF_NO_NET
-#endif
 
 /* Export only DAS_API names from shared libraies on all platforms */
 #if defined(_WIN32) && defined(DAS_USE_DLL)

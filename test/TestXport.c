@@ -292,7 +292,7 @@ static void testFile(const char* sDir)
 }
 
 /* ************************************************************************* */
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)   /* wasm: no processes or sockets */
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)   /* wasm: no processes */
 /* Catches the sub-command exit warning, the one transport message above
    debug level */
 static char g_sLastWarn[256] = {'\0'};
@@ -326,7 +326,9 @@ static void testCmd(void)
 	daslog_setHook(&prev);
 	daslog_setLevel(nLevel);
 }
+#endif
 
+#if DAS2C_NET && !defined(_WIN32)   /* windows: no socketpair() */
 static void testSock(void)
 {
 	int aFd[2];
@@ -379,7 +381,7 @@ static void testIoMode(void)
 	del_DasIO(pIo);
 	CHECK(new_DasIO("TestXport", NULL, NULL) == NULL, "no transport, no DasIO");
 
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if DAS2C_NET && !defined(_WIN32)
 	int aFd[2];
 	if(socketpair(AF_UNIX, SOCK_STREAM, 0, aFd) != 0){ FAIL("socketpair"); return; }
 	CHECK(new_DasIO("TestXport", new_DasXport_sock(aFd[0], "rw"), NULL) == NULL,
@@ -457,6 +459,8 @@ int main(int argc, char** argv)
 	testFile(argv[1]);
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 	testCmd();
+#endif
+#if DAS2C_NET && !defined(_WIN32)
 	testSock();
 #endif
 	testIoMode();

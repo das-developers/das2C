@@ -1,9 +1,8 @@
 # Building das2C for WebAssembly
 
-`make -f buildfiles/emscripten.mak` cross-compiles `libdas3.a` to wasm32
-with the [emscripten](https://emscripten.org) toolchain.  Like
-`buildfiles/windows.mak` it is its own entry point; the top level
-`Makefile` never reads it.  Only the library and its unit tests are built;
+`make OS=wasm` cross-compiles `libdas3.a` to wasm32 with the
+[emscripten](https://emscripten.org) toolchain.  The top level `Makefile`
+hands over to `buildfiles/emscripten.mak` for it.  Only the library and its unit tests are built;
 the command line utilities are not, since a wasm module runs inside some
 other program (a browser page, a node script) that supplies its own I/O.
 The first consumer is
@@ -55,8 +54,8 @@ but a linker only carries it into a program that calls a transform.
 ## Build and test
 
 ```bash
-$ make -f buildfiles/emscripten.mak build
-$ make -f buildfiles/emscripten.mak test
+$ make OS=wasm build
+$ make OS=wasm test
 ```
 
 Run these from the top of the source tree.  Output lands in
@@ -81,18 +80,17 @@ version of this table.
 |-----------------------------------------|---------------------------------------|----------|
 | `http.c`, `creds.c`, `catalog.c`  | sockets and OpenSSL; browsers do HTTP | none     |
 | `cli.c`, `send.c`                       | program scaffolding for utilities     | none     |
-| `dft.c`                                 | in by default                         | `DFT=no` |
 
 `spice.h` has no library code behind it, so there's nothing to leave out for
 SPICE.  A program that includes it needs CSPICE, which isn't built for wasm.
 
-Two feature macros compile code out.  `DASCONF_NO_NET` is defined by
-`das3/defs.h` whenever `__EMSCRIPTEN__` is, since no wasm build has
-sockets; it removes the socket and SSL stream modes from `io.c` and
-`buffer.c` and the HTTP setup from `util.c`.  `DAS_NO_DFT` is defined by
-`DFT=no` and removes the FFTW setup from `util.c`.  No public header changes
-with either; a program compiled against the installed headers sees the same
-API, and the left out functions are simply absent from the archive.
+`das3/features.h` lists what each operating system gets, as macros that are
+0 or 1.  For wasm `DAS2C_NET` is 0, since no wasm build has sockets; that
+removes the socket and TLS transports from `xport.c` and the HTTP setup from
+`util.c`.  `DAS2C_DFT` is 1; `make OS=wasm DFT=no` overrides that and leaves
+out `dft.c` and FFTW.  The API in the
+public headers does not change with either; the left out functions are simply
+absent from the archive.
 
 Network access from wasm is the embedding runtime's job (fetch in a browser,
 http in node), feeding bytes to `DasIO_feed`.  The catalog walk stays:

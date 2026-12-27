@@ -1,16 +1,17 @@
 ##############################################################################
 # WebAssembly cross build via emscripten
 #
-# Its own entry point, like windows.mak: the top level Makefile never reads
-# this file.  Run from the top of the source tree:
+# The top level Makefile reads this file for OS=wasm.  Run from the top of the
+# source tree:
 #
-#    make -f buildfiles/emscripten.mak              Same as build
-#    make -f buildfiles/emscripten.mak build        Static library
-#    make -f buildfiles/emscripten.mak build_test   Adds the test programs
-#    make -f buildfiles/emscripten.mak test         Build, then run the tests
-#    make -f buildfiles/emscripten.mak PREFIX=/opt/das dev_install
-#    make -f buildfiles/emscripten.mak clean        Removes build.wasm32
-#    make -f buildfiles/emscripten.mak distclean    Also removes deps.wasm32
+#    make OS=wasm              Same as build
+#    make OS=wasm build        Static library
+#    make OS=wasm build_test   Adds the test programs
+#    make OS=wasm test         Build, then run the tests
+#    make OS=wasm DFT=no       Leaves out dft.c and FFTW
+#    make OS=wasm PREFIX=/opt/das dev_install
+#    make OS=wasm clean        Removes build.wasm32
+#    make OS=wasm distclean    Also removes deps.wasm32
 #
 # Builds the library archive and, for 'build_test' and 'test', a subset of
 # the test programs as node.js scripts; 'build_test' links them without
@@ -43,16 +44,15 @@
 #                                 side drives DasNodeWalk instead; node.c,
 #                                 source.c and req.c never touch a transport
 # Dropping the network sources leaves dangling calls in util.c, io.c and
-# buffer.c.  DASCONF_NO_NET compiles those out; das3/defs.h defines it
-# whenever __EMSCRIPTEN__ is, so nothing here passes it.
+# buffer.c.  DAS2C_NET, which das3/features.h sets to 0 whenever
+# __EMSCRIPTEN__ is defined, compiles those out, so nothing here passes it.
 #
-# dft.c is in by default.  DFT=no (or any value but "yes") leaves it out and
-# defines DAS_NO_DFT, which skips FFTW setup in daslib_init().  FFTW is GPL, so
-# a module linked with it is too, see THIRD-PARTY.txt.
+# dft.c is in unless DFT=no is given.  FFTW is GPL, so a module linked with it
+# is too, see THIRD-PARTY.txt.
 
 # Every path below is relative to the top of the source tree
 ifeq ($(wildcard buildfiles/sources.mak),)
-$(error Run make -f buildfiles/emscripten.mak from the top of the das2C source tree)
+$(error Run make OS=wasm from the top of the das2C source tree)
 endif
 
 # Cleaning doesn't need the compiler
@@ -93,19 +93,20 @@ TARG=libdas3
 
 include buildfiles/sources.mak
 
-NET_SRCS:=das3/http.c das3/creds.c das3/catalog.c
-DFT_SRCS:=das3/dft.c
+FEATURES_CC:=emcc
+include buildfiles/features.mak
 
 WASM_SRCS:=$(filter-out $(NET_SRCS),$(LIB_SRCS))
-FEATURE_DEFS:=
 
-DFT?=yes
+ifneq ($(DFT),yes)
+WASM_SRCS:=$(filter-out $(DFT_SRCS),$(WASM_SRCS))
+endif
 
 # Pulled from the maintainer's site so the downloads count for them.  If a
 # build fails because fftw.org is down, our department mirror has the same
 # file:
 #
-#   make FFTW_URL=https://space.physics.uiowa.edu/spdr/packages/source/$(FFTW_DIST).tar.gz
+#   make OS=wasm FFTW_URL=https://space.physics.uiowa.edu/spdr/packages/source/$(FFTW_DIST).tar.gz
 #
 # Upstream publishes only an MD5.  The SHA-256 was taken from an fftw.org
 # copy that matched it, and holds either source to the release itself.
@@ -133,15 +134,12 @@ endif
 
 ifeq ($(DFT),yes)
 DEP_INC:=-I$(FFTW_INC)
-else
-WASM_SRCS:=$(filter-out $(DFT_SRCS),$(WASM_SRCS))
-FEATURE_DEFS:=-DDAS_NO_DFT
 endif
 
 # Pulled from the maintainer's GitHub releases, as with FFTW above.  If that
 # is down, our department mirror has the same file:
 #
-#   make EXPAT_URL=https://space.physics.uiowa.edu/spdr/packages/source/$(EXPAT_DIST).tar.gz
+#   make OS=wasm EXPAT_URL=https://space.physics.uiowa.edu/spdr/packages/source/$(EXPAT_DIST).tar.gz
 #
 # The SHA-256 is the one GitHub lists for the release asset
 EXPAT_VER:=2.8.5
@@ -170,7 +168,7 @@ HDRS:=$(notdir $(LIB_HDRS))
 # Test programs that need nothing from the excluded sources.  Anything that
 # opens a URL, reads credentials, or needs SPICE stays out.  TestAccum,
 # TestXport and TestSource compile out their network, process and DasCat
-# parts under __EMSCRIPTEN__ or DASCONF_NO_NET; TestCat is DasCat throughout.
+# parts under __EMSCRIPTEN__ or DAS2C_NET; TestCat is DasCat throughout.
 TEST_PROGS:=TestLog TestArgs TestValue TestDatum TestGen TestForm TestCplx TestVar \
  TestVarSubset TestDim TestDesc TestUnits TestTT2000 TestArray TestDs TestAccum \
  TestIter TestRaggedEncode TestFilter TestUri TestV3Read TestFeed TestXport \
@@ -184,7 +182,7 @@ AR=emar
 
 # emcc is clang: the gcc-only -Wno-stringop-truncation of Linux.mak would
 # itself be an error here
-WARNINGS:=-Wall -Werror -Wno-deprecated-declarations
+WARNINGS:=-Wall -Werror -Wundef -Wno-deprecated-declarations
 
 DEFINES:=-D_XOPEN_SOURCE=600 $(FEATURE_DEFS)
 
@@ -242,7 +240,7 @@ $(BD)/%.o:das3/%.c | $(BD)
 
 # emcc picks the output kind from the suffix: a .js loader with the .wasm
 # beside it.  The dependency libraries are prerequisites so that a rebuilt
-# or caller-supplied one relinks these.  FFTW_LIB is empty with DFT off.
+# or caller-supplied one relinks these.  FFTW_LIB is empty with DFT=no.
 $(BD)/%.js:test/%.c $(BD)/$(TARG).a $(EXPAT_LIB) $(FFTW_LIB) | $(BD)
 	$(CC) $(CFLAGS) $< $(BD)/$(TARG).a $(EXPAT_LIB) $(FFTW_LIB) $(TEST_LFLAGS) -o $@
 
@@ -355,11 +353,18 @@ $(FFTW_LIB): $(DEPS_DIR)/$(FFTW_DIST)/configure
 	 CFLAGS="-O3 -fomit-frame-pointer -fstrict-aliasing -msimd128"
 	cd $(DEPS_DIR)/$(FFTW_DIST) && $(MAKE) install
 
-# Records which objects make up the library.  DFT= changes that set without
-# making any object newer than the archive, so make alone would keep a stale
-# one.  The file is rewritten only when the set differs.
+# Records which objects make up the library.  Editing the source lists or
+# giving DFT=no changes that set without making any object newer than the archive, so make alone
+# would keep a stale one.  The file is rewritten only when the set differs.
 $(BD)/lib_members: FORCE | $(BD)
 	@echo '$(BUILD_OBJS)' | cmp -s - $@ || echo '$(BUILD_OBJS)' > $@
+
+# The explicit feature settings.  Rewritten only when they change, so that
+# switching to DFT=no and back recompiles without a make clean.
+$(BD)/features: FORCE | $(BD)
+	@echo '$(FEATURE_DEFS)' | cmp -s - $@ || echo '$(FEATURE_DEFS)' > $@
+
+$(BUILD_OBJS): $(BD)/features
 
 FORCE:
 .PHONY: FORCE
@@ -377,8 +382,7 @@ $(BD)/git_desc: FORCE | $(BD)
 $(BD)/util.o:das3/util.c $(BD)/git_desc | $(BD)
 	$(CC) -c $(CFLAGS) $(if $(GIT_DESC),-DDAS_GIT_DESC='"$(GIT_DESC)"') -o $@ $<
 
-# The member set depends on DFT, so start the archive fresh rather than let
-# ar keep stale objects from an earlier configuration
+# Start fresh, ar never drops members whose sources were renamed or deleted
 $(BD)/$(TARG).a:$(BUILD_OBJS) $(BD)/lib_members | $(BD)
 	rm -f $@
 	$(AR) rc $@ $(BUILD_OBJS)

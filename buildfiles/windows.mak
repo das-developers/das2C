@@ -15,7 +15,7 @@
 # CDF programs.
 #
 # Add DFT=no to leave das3\dft.c, and with it FFTW, out of the library and
-# the DLL, as buildfiles\emscripten.mak can.  das2_psd is then not built,
+# the DLL.  das2_psd is then not built,
 # it is the one program that needs dft.c.  FFTW is GPL, so a program or
 # module linked with it is too, see THIRD-PARTY.txt.  Run the clean target
 # when changing DFT: nmake can't tell that the setting changed, and util.c
@@ -127,12 +127,12 @@ ZLIB_LIB=$(ED)\zs.lib
 ZLIB_LIB=$(ED)\zlib.lib
 !endif
 
-# With DFT=no nothing calls FFTW, so it isn't linked.  DAS_NO_DFT keeps
+# With DFT=no nothing calls FFTW, so it isn't linked.  DAS2C_DFT=0 keeps
 # daslib_init() in util.c from calling into dft.c, which is left out of the
 # source lists further down.  vcpkg still installs fftw3, it's in vcpkg.json.
 !if "$(DFT)"=="no"
 FFTW_LIB=
-DFT_DEFS=/DDAS_NO_DFT
+DFT_DEFS=/DDAS2C_DFT=0
 !else
 FFTW_LIB=$(ED)\fftw3.lib
 DFT_DEFS=

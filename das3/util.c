@@ -170,14 +170,14 @@ das_errcode daslib_init(
 	if( ! das_units_init(sProgName) )
 		return daserrf(DASERR_INIT, "(%s) Failed units initialization", sProgName);
 
-/* FFTW support enabled/disable see defs.h) */
-#ifndef DAS_NO_DFT
+/* FFTW support, see features.h */
+#if DAS2C_DFT
 	if( ! das_dft_init(sProgName) )
 		return daserrf(DASERR_INIT, "(%s) Failed DFT initialization", sProgName);
 #endif
 
-/* network support enabled/disable see defs.h) */
-#ifndef DASCONF_NO_NET
+/* Network support, see features.h */
+#if DAS2C_NET
 	if( ! das_http_init(sProgName))
 		return daserrf(DASERR_INIT, "(%s) Failed HTTP initialization", sProgName);
 #endif
@@ -212,7 +212,7 @@ das_errcode daslib_init(
 
 void daslib_finish(){
 	/* A do nothing function on Unix, closes network sockets on windows */
-#ifndef DASCONF_NO_NET
+#if DAS2C_NET
 	das_http_finish();
 #endif
 }
